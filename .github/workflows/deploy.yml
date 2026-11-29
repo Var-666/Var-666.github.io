@@ -44,7 +44,14 @@ jobs:
             echo '```text'
             cat test-output.log
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            first_failure=$(grep -m 1 -E '(^✖|^not ok|Error:|ERR!)' test-output.log || true)
+            if [ -n "$first_failure" ]; then
+              echo "::error title=Test failure::${first_failure}"
+            else
+              echo '::error title=Test failure::See test-output.log artifact for the first failing test.'
+            fi
+          fi
           exit "$status"
       - name: Upload test log
         if: failure()
