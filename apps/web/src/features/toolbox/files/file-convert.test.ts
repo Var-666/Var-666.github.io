@@ -53,10 +53,12 @@ test('openPdf decodes a real JPX image through the configured local WASM path wi
   const requested: string[] = []
   const readFile = fs.readFile.bind(fs)
   t.mock.method(fs, 'readFile', (...[path, options]: Parameters<typeof fs.readFile>) => {
-    if (typeof path === 'string' && path.startsWith('/pdf-assets/')) {
-      requested.push(path)
+    const requestedPath =
+      typeof path === 'string' ? path : path instanceof URL ? path.pathname : String(path)
+    if (requestedPath.startsWith('/pdf-assets/')) {
+      requested.push(requestedPath)
       // Adapt browser URL reads to the installed local assets; the actual decoder bytes are untouched.
-      return readFile(join(pdfjsDirectory, path.slice('/pdf-assets/'.length)), options)
+      return readFile(join(pdfjsDirectory, requestedPath.slice('/pdf-assets/'.length)), options)
     }
     return readFile(path, options)
   })
