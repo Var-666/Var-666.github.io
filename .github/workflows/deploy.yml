@@ -45,12 +45,13 @@ jobs:
             cat test-output.log
             echo '```'
           if [ "$status" -ne 0 ]; then
-            first_failure=$(grep -m 1 -E '(^✖|^not ok|Error:|ERR!)' test-output.log || true)
-            if [ -n "$first_failure" ]; then
-              echo "::error title=Test failure::${first_failure}"
-            else
-              echo '::error title=Test failure::See test-output.log artifact for the first failing test.'
-            fi
+            echo "::error title=Test exit status::${status}"
+            while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              line=${line//$'\n'/'%0A'}
+              echo "::error title=Test output::$line"
+            done < <(tail -n 40 test-output.log)
           fi
           exit "$status"
       - name: Upload test log
