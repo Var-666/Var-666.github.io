@@ -7,11 +7,21 @@ export function OfflineStatus() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
     const update = (event: MessageEvent) => {
+      // A retiring worker may finish a preparation after the new one takes control.
+      if (event.source !== navigator.serviceWorker.controller) return
       if (event.data?.type === 'OFFLINE_STATUS') setStatus(event.data)
     }
+    const changed = () => {
+      setStatus(null)
+      navigator.serviceWorker.controller?.postMessage('OFFLINE_STATUS')
+    }
     navigator.serviceWorker.addEventListener('message', update)
+    navigator.serviceWorker.addEventListener('controllerchange', changed)
     navigator.serviceWorker.controller?.postMessage('OFFLINE_STATUS')
-    return () => navigator.serviceWorker.removeEventListener('message', update)
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', update)
+      navigator.serviceWorker.removeEventListener('controllerchange', changed)
+    }
   }, [])
   if (!status) return null
   const label =

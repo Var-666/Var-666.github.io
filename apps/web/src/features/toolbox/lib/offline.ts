@@ -3,12 +3,16 @@ export function registerOffline() {
   const register = () => {
     navigator.serviceWorker
       .register('/tools/sw.js', { scope: '/tools/' })
-      .then(async () => {
-        const registration = await navigator.serviceWorker.ready
+      .then(async (registration) => {
         const prepare = () => {
-          registration.active?.postMessage('OFFLINE_STATUS')
-          if (navigator.onLine) registration.active?.postMessage('PREPARE_OFFLINE')
+          // Resolve the worker at send time: an update can activate after registration.
+          const worker = navigator.serviceWorker.controller ?? registration.active
+          worker?.postMessage('OFFLINE_STATUS')
+          if (navigator.onLine) worker?.postMessage('PREPARE_OFFLINE')
         }
+        navigator.serviceWorker.addEventListener('controllerchange', prepare)
+        window.addEventListener('online', prepare)
+        await navigator.serviceWorker.ready
         if ('requestIdleCallback' in window) window.requestIdleCallback(prepare, { timeout: 5000 })
         else setTimeout(prepare, 1500)
       })

@@ -1,7 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { unzipSync } from 'fflate'
-import { packOutputs } from './file-media'
+import { createRequire } from 'node:module'
+import { imagesToPdf, packOutputs } from './file-media'
+import { pdfSheetGeometry, type PdfSheetSize } from './media-options'
+
+// PDF.js ships this optional Node canvas backend; use it for actual JPEG/PDF pixel regressions.
+const require = createRequire(import.meta.url)
+type CanvasRuntime = {
+  createCanvas: (width: number, height: number) => HTMLCanvasElement
+  loadImage: (bytes: Buffer) => Promise<{ width: number; height: number }>
+  DOMMatrix: typeof DOMMatrix
+  Path2D: typeof Path2D
+  ImageData: typeof ImageData
+}
+let canvasRuntime: CanvasRuntime | undefined
+try {
+  canvasRuntime = createRequire(require.resolve('pdfjs-dist/package.json'))('@napi-rs/canvas')
+} catch {
+  // Report an explicit skip when PDF.js's optional native backend is unavailable.
+}
 
 test('multi-page and multi-table export packs every named output without altering bytes', async () => {
   const output = await packOutputs(
@@ -69,3 +87,128 @@ test('packing consumes generators only up to the byte boundary and preserves dup
     Object.keys(entries),
   )
 })
+
+test(
+  'imagesToPdf renders centered cover crops and uncropped contain on each sheet and orientation',
+  { skip: !canvasRuntime && 'PDF.js optional @napi-rs/canvas backend is not installed' },
+  async () => {
+    const native = canvasRuntime!
+    const previous = new Map<string, PropertyDescriptor | undefined>()
+    const install = (name: string, value: unknown) => {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+    }
+    const canvases: HTMLCanvasElement[] = []
+    let opened = 0,
+      closed = 0
+    install('DOMMatrix', native.DOMMatrix)
+    install('Path2D', native.Path2D)
+    install('ImageData', native.ImageData)
+    install('createImageBitmap', async (file: Blob) => {
+      const image = await native.loadImage(Buffer.from(await file.arrayBuffer()))
+      opened++
+      return Object.assign(image, { close: () => closed++ })
+    })
+    // Only the DOM allocation is adapted: image decoding, JPEG encoding and PDF rendering are real.
+    install('document', {
+      createElement: (name: string) => {
+        assert.equal(name, 'canvas')
+        const canvas = native.createCanvas(1, 1)
+        canvases.push(canvas)
+        return canvas
+      },
+    })
+    try {
+      const pdfjs = await import('pdfjs-dist')
+      pdfjs.GlobalWorkerOptions.workerSrc = require.resolve('pdfjs-dist/build/pdf.worker.mjs')
+      for (const size of ['a4', 'a3', 'letter'] as PdfSheetSize[]) {
+        for (const orientation of ['portrait', 'landscape'] as const) {
+          const portrait = orientation === 'portrait'
+          const source = native.createCanvas(portrait ? 300 : 100, portrait ? 100 : 300)
+          const context = source.getContext('2d')!
+          for (const [index, color] of ['#f00000', '#00a000', '#0000f0'].entries()) {
+            context.fillStyle = color
+            context.fillRect(portrait ? index * 100 : 0, portrait ? 0 : index * 100, 100, 100)
+          }
+          const image = new File(
+            [Buffer.from(source.toDataURL('image/png').split(',')[1], 'base64')],
+            'stripes.png',
+            { type: 'image/png' },
+          )
+          source.width = source.height = 0
+          for (const fit of ['contain', 'cover'] as const) {
+            const output = await imagesToPdf([image, image], () => {}, { size, orientation, fit })
+            assert.equal(output.name, '合并图片.pdf')
+            const task = pdfjs.getDocument({
+              data: new Uint8Array(await output.blob.arrayBuffer()),
+            })
+            try {
+              const pdf = await task.promise
+              assert.equal(pdf.numPages, 2)
+              for (const number of [1, 2]) {
+                const page = await pdf.getPage(number)
+                const viewport = page.getViewport({ scale: 0.4 })
+                const geometry = pdfSheetGeometry(size, orientation)
+                assert.ok(Math.abs(viewport.width / 0.4 - (geometry.widthMm * 72) / 25.4) < 0.02)
+                assert.ok(Math.abs(viewport.height / 0.4 - (geometry.heightMm * 72) / 25.4) < 0.02)
+                const rendered = native.createCanvas(
+                  Math.ceil(viewport.width),
+                  Math.ceil(viewport.height),
+                )
+                const pixels = rendered.getContext('2d')!
+                await page.render({ canvas: rendered, canvasContext: pixels, viewport }).promise
+                const sample = (x: number, y: number) =>
+                  [
+                    ...pixels.getImageData(
+                      Math.floor(x * rendered.width),
+                      Math.floor(y * rendered.height),
+                      1,
+                      1,
+                    ).data,
+                  ].slice(0, 3)
+                const green = (color: number[]) =>
+                  assert.ok(
+                    color[1] > 130 && color[0] < 35 && color[2] < 35,
+                    `${size}/${orientation}/${fit}: ${color}`,
+                  )
+                green(sample(0.5, 0.5))
+                if (fit === 'cover') {
+                  // The red/blue outer thirds are cropped symmetrically; every edge is filled green.
+                  for (const [x, y] of [
+                    [0.05, 0.5],
+                    [0.95, 0.5],
+                    [0.5, 0.05],
+                    [0.5, 0.95],
+                  ])
+                    green(sample(x, y))
+                } else {
+                  const red = sample(portrait ? 0.05 : 0.5, portrait ? 0.5 : 0.05)
+                  const blue = sample(portrait ? 0.95 : 0.5, portrait ? 0.5 : 0.95)
+                  assert.ok(red[0] > 200 && red[1] < 35 && red[2] < 35)
+                  assert.ok(blue[2] > 200 && blue[0] < 35 && blue[1] < 35)
+                  for (const edge of [0.05, 0.95])
+                    assert.ok(
+                      sample(portrait ? 0.5 : edge, portrait ? edge : 0.5).every(
+                        (value) => value > 245,
+                      ),
+                    )
+                }
+                page.cleanup()
+                rendered.width = rendered.height = 0
+              }
+            } finally {
+              await task.destroy()
+            }
+          }
+        }
+      }
+      assert.equal(opened, 24)
+      assert.equal(closed, opened)
+      assert.ok(canvases.every((canvas) => canvas.width === 0 && canvas.height === 0))
+    } finally {
+      for (const [name, descriptor] of previous)
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+        else Reflect.deleteProperty(globalThis, name)
+    }
+  },
+)

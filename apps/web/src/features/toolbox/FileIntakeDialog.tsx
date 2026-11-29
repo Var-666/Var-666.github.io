@@ -58,7 +58,17 @@ export function FileIntakeDialog({
         if (!open) onClose()
       }}
     >
-      <DialogContent className="intake-dialog">
+      <DialogContent
+        className="intake-dialog z-[60]"
+        onPointerDownOutside={(event) => {
+          // Exit animations keep the old layer alive. Radix dispatches its
+          // outside pointerdown on click, after ContinueWith opens a new intake.
+          const target = event.detail.originalEvent.target
+          if (target instanceof Element && target.closest('[data-tool-transfer-trigger="true"]')) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>你想做什么？</DialogTitle>
           <DialogDescription>

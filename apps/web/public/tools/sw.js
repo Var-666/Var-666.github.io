@@ -1,15 +1,55 @@
-// Generated build versions keep old hashed chunks from accumulating indefinitely.
+// Versioned assets stay available while tabs from their build are still open.
 const CACHE_PREFIX = 'var-toolbox-'
 const CACHE = `${CACHE_PREFIX}__BUILD_VERSION__`
 const CORE = /* CORE_ASSETS */ []
 const ASSETS = /* ALL_ASSETS */ []
 const READY = './__offline_ready__'
+const CLIENTS = './__offline_clients__'
+let recordingClients = Promise.resolve()
 let preparing
 let status = { state: 'idle', done: 0, total: ASSETS.length }
 
 async function report() {
   const clients = await self.clients.matchAll({ includeUncontrolled: true })
   for (const client of clients) client.postMessage({ type: 'OFFLINE_STATUS', ...status })
+}
+
+async function readClients(cache) {
+  const saved = await cache.match(CLIENTS)
+  if (!saved) return null
+  try {
+    const ids = await saved.json()
+    return Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? ids : null
+  } catch {
+    // Unknown metadata must retain a working older cache rather than evict it.
+    return null
+  }
+}
+
+function rememberClients(ids) {
+  recordingClients = recordingClients.catch(() => undefined).then(async () => {
+    const cache = await caches.open(CACHE)
+    const known = await readClients(cache) || []
+    await cache.put(CLIENTS, new Response(JSON.stringify([...new Set([...known, ...ids])])))
+  })
+  return recordingClients
+}
+
+async function retainOpenBuilds() {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const live = clients
+    .filter((client) => typeof client.url === 'string' && new URL(client.url).pathname.startsWith('/tools/'))
+    .map((client) => client.id)
+  await rememberClients(live)
+  const names = await caches.keys()
+  await Promise.all(names.filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE).map(async (name) => {
+    const cache = await caches.open(name)
+    const recorded = await readClients(cache)
+    // Pre-metadata builds are pinned to the currently open tool tabs once.
+    const keep = (recorded ?? (await cache.match('/tools/index.html') ? live : [])).filter((id) => live.includes(id))
+    if (keep.length) await cache.put(CLIENTS, new Response(JSON.stringify(keep)))
+    else await caches.delete(name)
+  }))
 }
 
 async function prepareOffline() {
@@ -58,13 +98,15 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    const names = await caches.keys()
-    await Promise.all(names.filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE).map((name) => caches.delete(name)))
+    await retainOpenBuilds()
     await self.clients.claim()
   })())
 })
 
 self.addEventListener('message', (event) => {
+  if (event.source?.id && (event.data === 'PREPARE_OFFLINE' || event.data === 'OFFLINE_STATUS')) {
+    event.waitUntil(rememberClients([event.source.id]))
+  }
   if (event.data === 'PREPARE_OFFLINE') event.waitUntil(prepareOffline())
   if (event.data === 'OFFLINE_STATUS') event.waitUntil((async () => {
     if (!preparing) {
@@ -102,7 +144,15 @@ self.addEventListener('fetch', (event) => {
     const cache = await caches.open(CACHE)
     const immutable = /\/(_next\/static|pdf-assets)\//.test(url.pathname)
     // Same-origin immutable files are identical across CORS request headers.
-    const cached = await cache.match(request, { ignoreSearch: immutable, ignoreVary: immutable })
+    let cached = await cache.match(request, { ignoreSearch: immutable, ignoreVary: immutable })
+    if (!cached && /\/_next\/static\//.test(url.pathname)) {
+      // Only content-hashed chunks may fall back across builds, never HTML or codecs.
+      const names = await caches.keys()
+      for (const name of names.filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE)) {
+        cached = await (await caches.open(name)).match(request, { ignoreSearch: true, ignoreVary: true })
+        if (cached) break
+      }
+    }
     if (cached && immutable) return cached
     const fresh = async () => {
       const response = await fetch(request)

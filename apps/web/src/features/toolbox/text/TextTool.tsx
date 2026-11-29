@@ -723,9 +723,9 @@ export default function TextTool({ active }: { active: boolean }) {
                       {diff === null && (
                         <span
                           className="diff-skip-hint"
-                          title={`差异高亮最多支持 ${DIFF_MAX_CHARS / 10000} 万字符`}
+                          title={`差异高亮最多支持 ${DIFF_MAX_CHARS / 10000} 万字符；计算超出预算或线程不可用时省略`}
                         >
-                          文本较长，未生成差异高亮
+                          差异高亮已省略，整理结果可正常使用
                         </span>
                       )}
                       <Button

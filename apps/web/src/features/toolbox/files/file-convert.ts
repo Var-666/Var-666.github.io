@@ -60,6 +60,7 @@ export async function openPdf(file: File) {
     cMapUrl: '/pdf-assets/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: '/pdf-assets/standard_fonts/',
+    wasmUrl: '/pdf-assets/wasm/',
   })
 }
 

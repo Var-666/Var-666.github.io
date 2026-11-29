@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { textDiff, DIFF_MAX_CHARS, type DiffHunk } from './text-diff'
+import {
+  textDiff,
+  DIFF_MAX_CHARS,
+  DIFF_MAX_EDIT_LENGTH,
+  DIFF_TIMEOUT_MS,
+  type DiffHunk,
+} from './text-diff'
 
 // 校验 hunks 与两侧原文的铺贴关系：相邻 hunk 之间的空隙文本必须两侧完全一致
 function tileCheck(source: string, result: string, hunks: DiffHunk[]) {
@@ -113,4 +119,41 @@ test('超过字符上限返回 null，不执行差异计算', () => {
   const big = 'a'.repeat(DIFF_MAX_CHARS)
   assert.equal(textDiff(big, big + 'b'), null)
   assert.equal(textDiff('', 'b'.repeat(DIFF_MAX_CHARS + 1)), null)
+  assert.equal(textDiff(big, big), null)
+})
+
+test('行级编辑量超限时省略整个高亮', () => {
+  const count = DIFF_MAX_EDIT_LENGTH + 1
+  assert.equal(textDiff('', 'new line\n'.repeat(count)), null)
+})
+
+test('多个替换块共用编辑量预算，耗尽时不返回部分高亮', () => {
+  const inserted = 'x'.repeat(Math.ceil(DIFF_MAX_EDIT_LENGTH / 2) + 10)
+  assert.ok(textDiff('first\n', `first${inserted}\n`))
+  assert.ok(textDiff('last\n', `last${inserted}\n`))
+  assert.equal(
+    textDiff('first\nunchanged\nlast\n', `first${inserted}\nunchanged\nlast${inserted}\n`),
+    null,
+  )
+})
+
+test('所有行对齐和字符细化共用总截止时间', (t) => {
+  let time = 0
+  t.mock.method(performance, 'now', () => {
+    const now = time
+    time += DIFF_TIMEOUT_MS / 10
+    return now
+  })
+  const source = Array.from({ length: 8 }, (_, i) => `line${i}\nkeep${i}\n`).join('')
+  const result = source.replaceAll('line', 'changed')
+  assert.equal(textDiff(source, result), null)
+})
+
+test('表情符号和组合字符的高亮仍使用 UTF-16 坐标', () => {
+  const source = '🙂Ａe\u0301\n保留\n'
+  const result = '🙂Ae\u0301\n保留\n'
+  const hunks = diffOf(source, result)
+  tileCheck(source, result, hunks)
+  assert.deepEqual(hunks[0].sourceRuns, [{ start: 2, end: 3 }])
+  assert.deepEqual(hunks[0].resultRuns, [{ start: 2, end: 3 }])
 })

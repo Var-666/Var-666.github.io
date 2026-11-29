@@ -16,12 +16,30 @@ export type DiffHunk = {
   resultRuns: DiffRange[]
 }
 
-// 差异计算按字符数平方级开销设防：超过阈值直接停用高亮，不影响整理本身
+// 字符上限保留；行级对齐与所有字符级细化共用时间、编辑量预算。
+// diff 的 timeout 不覆盖分词等全部工作，因此调用前后也核对总截止时间。
 export const DIFF_MAX_CHARS = 200_000
+export const DIFF_TIMEOUT_MS = 150
+export const DIFF_MAX_EDIT_LENGTH = 2_000
+
+type DiffBudget = { deadline: number; edits: number }
+function remainingBudget(budget: DiffBudget) {
+  const timeout = budget.deadline - performance.now()
+  return timeout > 0 ? { timeout, maxEditLength: budget.edits } : null
+}
 
 export function textDiff(source: string, result: string): DiffHunk[] | null {
-  if (!source && !result) return []
   if (source.length + result.length > DIFF_MAX_CHARS) return null
+  if (source === result) return []
+  const budget: DiffBudget = {
+    deadline: performance.now() + DIFF_TIMEOUT_MS,
+    edits: DIFF_MAX_EDIT_LENGTH,
+  }
+  const options = remainingBudget(budget)
+  if (!options) return null
+  const lines = diffLines(source, result, options)
+  if (!lines) return null
+  for (const part of lines) if (part.added || part.removed) budget.edits -= part.count
   const hunks: DiffHunk[] = []
   let sourceOffset = 0
   let resultOffset = 0
@@ -30,12 +48,12 @@ export function textDiff(source: string, result: string): DiffHunk[] | null {
   let pendingSourceStart = 0
   let pendingResultStart = 0
 
-  const flush = () => {
+  const flush = (): boolean => {
     const oldText = pendingRemoved
     const newText = pendingAdded
     pendingRemoved = ''
     pendingAdded = ''
-    if (oldText === newText) return
+    if (oldText === newText) return true
     const hunk: DiffHunk = {
       id: hunks.length + 1,
       kind: oldText && newText ? 'replace' : oldText ? 'remove' : 'add',
@@ -49,19 +67,21 @@ export function textDiff(source: string, result: string): DiffHunk[] | null {
     } else if (hunk.kind === 'add') {
       hunk.resultRuns = [hunk.result]
     } else {
-      refine(hunk, oldText, newText)
+      if (!refine(hunk, oldText, newText, budget)) return false
       // 行级不同但字符级全同（例如仅换行归属差异）时无需标注
-      if (!hunk.sourceRuns.length && !hunk.resultRuns.length) return
+      if (!hunk.sourceRuns.length && !hunk.resultRuns.length) return true
       // 按字符级结果修正语义：只有一侧有变化的「替换」实际是行内插入或行内删除
       if (!hunk.sourceRuns.length) hunk.kind = 'add'
       else if (!hunk.resultRuns.length) hunk.kind = 'remove'
     }
     hunks.push(hunk)
+    return true
   }
 
-  for (const part of diffLines(source, result)) {
+  for (const part of lines) {
+    if (!remainingBudget(budget)) return null
     if (!part.added && !part.removed) {
-      flush()
+      if (!flush()) return null
       sourceOffset += part.value.length
       resultOffset += part.value.length
       continue
@@ -78,12 +98,16 @@ export function textDiff(source: string, result: string): DiffHunk[] | null {
       resultOffset += part.value.length
     }
   }
-  flush()
+  if (!flush() || !remainingBudget(budget)) return null
   return hunks
 }
 
 // 将替换块的旧文与新文做字符级对比，换算回全文坐标
-function refine(hunk: DiffHunk, oldText: string, newText: string) {
+function refine(hunk: DiffHunk, oldText: string, newText: string, budget: DiffBudget): boolean {
+  const options = remainingBudget(budget)
+  if (!options) return false
+  const chars = diffChars(oldText, newText, options)
+  if (!chars || !remainingBudget(budget)) return false
   let oldOffset = 0
   let newOffset = 0
   const push = (runs: DiffRange[], start: number, length: number) => {
@@ -93,7 +117,8 @@ function refine(hunk: DiffHunk, oldText: string, newText: string) {
     if (last && last.end === range.start) last.end = range.end
     else runs.push(range)
   }
-  for (const part of diffChars(oldText, newText)) {
+  for (const part of chars) {
+    if (part.added || part.removed) budget.edits -= part.count
     if (!part.added && !part.removed) {
       oldOffset += part.value.length
       newOffset += part.value.length
@@ -105,4 +130,5 @@ function refine(hunk: DiffHunk, oldText: string, newText: string) {
       newOffset += part.value.length
     }
   }
+  return !!remainingBudget(budget)
 }

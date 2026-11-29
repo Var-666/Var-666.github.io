@@ -18,6 +18,7 @@ export function ContinueWith({
       variant="outline"
       size="sm"
       disabled={disabled}
+      data-tool-transfer-trigger="true"
       onClick={() =>
         context.openIntake({
           files: outputParts(outputs).map(

@@ -184,7 +184,11 @@ export async function imagesToPdf(
         if (index) pdf.addPage()
         const pageWidthPx = (widthMm / 25.4) * 72
         const pageHeightPx = (heightMm / 25.4) * 72
-        const fit = Math.min(pageWidthPx / canvas.width, pageHeightPx / canvas.height)
+        // PDF page bounds clip the centered overflow; contain keeps the whole image visible.
+        const fit = (options.fit === 'cover' ? Math.max : Math.min)(
+          pageWidthPx / canvas.width,
+          pageHeightPx / canvas.height,
+        )
         const width = canvas.width * fit
         const height = canvas.height * fit
         pdf.addImage(

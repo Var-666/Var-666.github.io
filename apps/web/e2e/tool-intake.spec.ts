@@ -94,16 +94,40 @@ test('Excel 转 CSV 后直接接力表格批处理，保留 001 与中文', asyn
     '明细',
   )
   await page.goto('/tools/')
+  // Keep the old content alive after close, while exposing the converted output.
+  // Radix defers its outside pointerdown until click: that old event must not
+  // dismiss the next intake opened by ContinueWith in the same click.
+  const exitStyle = await page.addStyleTag({
+    content: `
+    .intake-dialog[data-state="closed"] {
+      animation-duration: 60s !important;
+      animation-play-state: paused !important;
+      pointer-events: none !important;
+    }
+    div.fixed.inset-0[data-state="closed"] { pointer-events: none !important; }
+  `,
+  })
   await intake(page, {
     name: 'source.xlsx',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer,
   })
   await task(page, 'Excel 转 CSV')
-  await expect(page.getByRole('combobox', { name: '工作表' })).toBeVisible()
-  await page.getByRole('button', { name: '开始转换', exact: true }).click()
-  await page.locator('.file-row').getByRole('button', { name: '继续处理', exact: true }).click()
+  // The retained modal keeps background controls aria-hidden during exit;
+  // includeHidden selects them, while Playwright still requires a visible,
+  // enabled hit target for the real pointer sequence.
+  await expect(page.getByRole('combobox', { name: '工作表', includeHidden: true })).toBeVisible()
+  await page.getByRole('button', { name: '开始转换', exact: true, includeHidden: true }).click()
+  await expect(page.locator('.intake-dialog')).toHaveAttribute('data-state', 'closed')
+  const continueWith = page.locator('.file-row').getByRole('button', {
+    name: '继续处理',
+    exact: true,
+    includeHidden: true,
+  })
+  await continueWith.click()
+  await expect(page.locator('.intake-dialog')).toHaveAttribute('data-state', 'open')
   await task(page, '合并、去重、筛选表格')
+  await exitStyle.evaluate((style) => style.remove())
   await expect(page.locator('.table-preview')).toContainText('001')
   await expect(page.locator('.table-preview')).toContainText('中文')
   await page.getByRole('button', { name: '导出 CSV', exact: true }).click()
