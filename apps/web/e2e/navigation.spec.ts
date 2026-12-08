@@ -21,8 +21,11 @@ test('工具尚未加载时可继续切换，迟到的模块不抢焦点或丢�
     await page.locator('a.tool-card[href="#/pdf"]').click()
     await expect(
       page.getByRole('status', { name: '正在加载PDF 页面整理', exact: true }),
-    ).toHaveText('')
-    await home.click()
+    ).toContainText('正在加载PDF 页面整理…')
+    await page
+      .getByRole('status', { name: '正在加载PDF 页面整理', exact: true })
+      .getByRole('link', { name: '返回全部工具', exact: true })
+      .click()
     await page.locator('a.tool-card[href="#/rename"]').click()
     const heading = page.getByRole('heading', { name: '批量重命名', exact: true })
     await expect(heading).toBeFocused()
@@ -123,3 +126,47 @@ test('悬停预热失败不跳转或报错，网络恢复后点击仍可加载',
   await expect(page.getByRole('heading', { name: 'PDF 页面整理', exact: true })).toBeVisible()
   expect(errors).toEqual([])
 })
+
+test('初次离线打开时状态准确，网络变化后会更新提示', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+  })
+  await page.goto('/tools/')
+  const status = page.locator('.status-pill')
+  await expect(status).toHaveText('离线中')
+  await expect(status).toHaveAttribute('role', 'status')
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect(status).toHaveText('在线 · 本地处理')
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+  await expect(status).toHaveText('离线中')
+})
+
+for (const [route, inputName] of [
+  ['files?mode=csv-json', '选择待转换文件'],
+  ['table', '添加表格文件'],
+  ['rename', '选择需要重命名的文件'],
+]) {
+  test(`${route}: 键盘清空后焦点留在可继续操作的卡片`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(`/tools/#/${route}`)
+    await page.getByLabel(inputName, { exact: true }).setInputFiles({
+      name: 'source.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('编号,名称\n001,内容'),
+    })
+    const main = page.locator('main:visible')
+    const clear = main.getByRole('button', { name: '清空', exact: true })
+    await expect(clear).toBeEnabled()
+    await clear.press('Enter')
+    const focusedCard = main.locator('section[tabindex="-1"]:focus')
+    await expect(focusedCard).toBeVisible()
+    await expect(focusedCard).toBeFocused()
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('BUTTON')
+    expect(await page.evaluate(() => !!document.activeElement?.closest('main'))).toBe(true)
+  })
+}

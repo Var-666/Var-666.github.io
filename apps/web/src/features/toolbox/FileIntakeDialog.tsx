@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -22,29 +22,41 @@ export function FileIntakeDialog({
   input,
   onClose,
   onChoose,
+  onReplaceFiles,
 }: {
   input: IntakeInput | null
   onClose: () => void
   onChoose: (value: NewTransfer) => void
+  onReplaceFiles: (files: File[]) => void
 }) {
-  const [identified, setIdentified] = useState<IdentifiedFile[]>([])
-  const [working, setWorking] = useState(false)
-  const [error, setError] = useState('')
+  const picker = useRef<HTMLInputElement>(null)
+  const retry = useRef<HTMLButtonElement>(null)
+  const [result, setResult] = useState<{
+    input: IntakeInput
+    files: IdentifiedFile[]
+    error: string
+  } | null>(null)
+  const working = !!input && result?.input !== input
+  const identified = result?.input === input ? result.files : []
+  const error = result?.input === input ? result.error : ''
   useEffect(() => {
-    if (!input) return
+    if (!input) {
+      setResult(null)
+      return
+    }
     let cancelled = false
-    setIdentified([])
-    setError('')
-    setWorking(true)
     ;(async () => {
       try {
         validateIntakeFiles(input.files)
         const values = await Promise.all(input.files.map(identifyFile))
-        if (!cancelled) setIdentified(values)
+        if (!cancelled) setResult({ input, files: values, error: '' })
       } catch (error) {
-        if (!cancelled) setError(error instanceof Error ? error.message : '无法识别文件。')
-      } finally {
-        if (!cancelled) setWorking(false)
+        if (!cancelled)
+          setResult({
+            input,
+            files: [],
+            error: error instanceof Error ? error.message : '无法识别文件。',
+          })
       }
     })()
     return () => {
@@ -72,7 +84,7 @@ export function FileIntakeDialog({
         <DialogHeader>
           <DialogTitle>你想做什么？</DialogTitle>
           <DialogDescription>
-            {working ? input?.files.length : identified.length} 个文件 · 全程本地处理
+            {working || error ? input?.files.length : identified.length} 个文件 · 全程本地处理
           </DialogDescription>
         </DialogHeader>
         <div className="intake-scroll">
@@ -92,15 +104,41 @@ export function FileIntakeDialog({
                   variant="ghost"
                   size="sm"
                   aria-label={`移除待处理文件 ${entry.file.name}`}
-                  onClick={() =>
-                    setIdentified((previous) => previous.filter((_, i) => i !== index))
-                  }
+                  onClick={() => {
+                    setResult((previous) =>
+                      previous && previous.input === input
+                        ? { ...previous, files: previous.files.filter((_, i) => i !== index) }
+                        : previous,
+                    )
+                    if (identified.length === 1) requestAnimationFrame(() => retry.current?.focus())
+                  }}
                 >
                   移除
                 </Button>
               </li>
             ))}
           </ul>
+          {!working && !identified.length && (
+            <div className="space-y-3">
+              {!error && <p role="status">没有待处理文件，可以重新选择。</p>}
+              <Button ref={retry} variant="outline" onClick={() => picker.current?.click()}>
+                重新选择文件
+              </Button>
+            </div>
+          )}
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            tabIndex={-1}
+            className="sr-only"
+            aria-label="重新选择待处理文件"
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? [])
+              event.target.value = ''
+              if (files.length) onReplaceFiles(files)
+            }}
+          />
           <div className="intake-tasks">
             {input?.text !== undefined && (
               <Button

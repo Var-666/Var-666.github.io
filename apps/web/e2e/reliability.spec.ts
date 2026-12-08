@@ -47,7 +47,7 @@ for (const theme of ['light', 'dark'] as const) {
     else await expect(page.locator('html')).not.toHaveClass(/dark/)
     await expect(page.locator('body')).toHaveCSS(
       'color',
-      theme === 'dark' ? 'rgb(228, 232, 242)' : 'rgb(37, 43, 57)',
+      theme === 'dark' ? 'rgb(245, 245, 247)' : 'rgb(29, 29, 31)',
     )
   })
 }
@@ -60,7 +60,7 @@ test('系统主题更新全站，手动选择在首页导航、刷新后保留',
   await expect(page.locator('html')).not.toHaveClass(/dark/)
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/dark/)
-  await page.getByRole('link', { name: '浏览工具箱', exact: true }).click()
+  await page.getByRole('link', { name: '打开工具箱', exact: true }).click()
   await page.getByRole('button', { name: '切换浅色主题', exact: true }).click()
   await page
     .getByRole('navigation', { name: '网站导航' })

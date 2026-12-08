@@ -66,6 +66,30 @@ test('导出 XLSX 三个工作表且内容与界面一致', async ({ page }) => 
   expect(changed['D2'].v).toBe('10')
 })
 
+test('没有同名列时说明原因，更换为兼容文件后错误消失且可导出真实结果', async ({ page }) => {
+  await upload(page, '旧表（左）', '旧表.csv', leftCsv)
+  await upload(page, '新表（右）', '不同表头.csv', '代码,描述\nA01,甲\n')
+  const error = page.locator('.compare-error[role="alert"]')
+  await expect(error).toContainText('两张表没有同名列，无法选择主键')
+  await expect(error).toContainText('重新选择文件/工作表')
+  await expect(page.getByRole('combobox', { name: '主键列', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: /导出 XLSX/ })).toBeDisabled()
+
+  await upload(page, '新表（右）', '新表.csv', rightCsv)
+  await expect(error).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: '主键列', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '修改 1', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /导出 XLSX/ }).click()
+  const book = XLSX.read(
+    Buffer.from(await blobBase64(page, '.compare-tool a[download]'), 'base64'),
+    {
+      type: 'buffer',
+    },
+  )
+  expect(book.Sheets['3-修改明细'].A2.v).toBe('A01')
+  expect(book.Sheets['3-修改明细'].D2.v).toBe('10')
+})
+
 test('重复主键显式提示且按首次出现匹配', async ({ page }) => {
   await upload(page, '旧表（左）', '旧表.csv', '编号,名称\nA01,甲\n')
   await upload(page, '新表（右）', '新表.csv', '编号,名称\nA01,甲\nA01,甲备份\nA09,新增\n')

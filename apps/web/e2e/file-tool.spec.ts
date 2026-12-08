@@ -169,13 +169,82 @@ test('图片压缩：指定目标大小，输出真实达标并显示前后对�
   ).toBeVisible()
 })
 
-test('切换转换方式清空队列并复位按钮', async ({ page }) => {
+test('切换转换方式需确认，取消保留队列和可用下载，确认后复位', async ({ page }) => {
   await page.getByRole('tab', { name: '表格' }).click()
   await upload(page, '订单.csv', dupHeadersCsv, 'text/csv')
-  await expect(page.getByText('订单.csv')).toBeVisible()
-  await expect(page.locator('a[download]')).toBeVisible()
-  await page.getByRole('tab', { name: '表格' }).click()
+  const original = await downloadText(page)
+  const originalUrl = await page.locator('a[download]').getAttribute('href')
+  const dialog = page.getByRole('dialog', { name: '导入新任务' })
+
   await page.getByRole('button', { name: 'Excel → CSV' }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '保留当前内容' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('订单.csv', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'CSV → JSON', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page.locator('a[download]')).toHaveAttribute('href', originalUrl!)
+  expect(await downloadText(page)).toEqual(original)
+
+  await page.getByRole('tab', { name: '办公文档' }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '保留当前内容' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('tab', { name: '表格' })).toHaveAttribute('aria-selected', 'true')
+  const office = page.getByRole('tab', { name: '办公文档' })
+  await expect(office).toBeFocused()
+  await expect(office).toHaveAttribute('aria-selected', 'false')
+  expect(await downloadText(page)).toEqual(original)
+
+  for (const key of ['Enter', 'Space']) {
+    await office.press(key)
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: '保留当前内容' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(office).toBeFocused()
+    expect(await downloadText(page)).toEqual(original)
+  }
+
+  await page.getByRole('tab', { name: '表格', exact: true }).press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('button', { name: 'CSV → JSON', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+
+  await page.getByRole('button', { name: 'Excel → CSV' }).click()
+  await dialog.getByRole('button', { name: '切换并导入' }).click()
+  await expect(dialog).toBeHidden()
   await expect(page.locator('.file-queue')).toHaveCount(0)
+  await expect(page.locator('a[download]')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Excel → CSV', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page).toHaveURL(/#\/files\?mode=excel-csv$/)
   await expect(page.getByRole('button', { name: '开始转换' })).toBeDisabled()
+})
+
+test('仅粘贴未入队的内容也在切换方式前确认，取消后保留，接受后清空', async ({ page }) => {
+  await page.getByRole('tab', { name: '表格' }).click()
+  await page.getByRole('button', { name: '表格 → Markdown', exact: true }).click()
+  const paste = page.getByRole('textbox', { name: '粘贴表格内容' })
+  const text = '编号\t名称\n001\t甲'
+  await paste.fill(text)
+  const dialog = page.getByRole('dialog', { name: '导入新任务' })
+
+  await page.getByRole('button', { name: 'CSV → JSON', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '保留当前内容' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(paste).toHaveValue(text)
+
+  await page.getByRole('button', { name: 'CSV → JSON', exact: true }).click()
+  await dialog.getByRole('button', { name: '切换并导入' }).click()
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: '表格 → Markdown', exact: true }).click()
+  await expect(paste).toHaveValue('')
+  await expect(dialog).toBeHidden()
 })

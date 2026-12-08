@@ -125,7 +125,6 @@ export default function CompareTool({ active }: { active: boolean }) {
   ) => {
     if (!file) return
     setBusy(true)
-    setOutput(null)
     const patch = (next: Partial<SideState>) =>
       side === 'left' ? setLeft((p) => ({ ...p, ...next })) : setRight((p) => ({ ...p, ...next }))
     try {
@@ -159,6 +158,7 @@ export default function CompareTool({ active }: { active: boolean }) {
           notices,
         })
       }
+      setOutput(null)
     } catch (error) {
       patch({
         error: `${file.name}：${error instanceof Error ? error.message : '读取失败，请检查文件与编码。'}`,
@@ -188,7 +188,6 @@ export default function CompareTool({ active }: { active: boolean }) {
       side === 'left' ? setLeft((p) => ({ ...p, ...next })) : setRight((p) => ({ ...p, ...next }))
     const workbook = side === 'left' ? left.workbook : right.workbook
     if (!workbook) return
-    setOutput(null)
     try {
       const sheet = workbook.sheet(sheetName),
         notices = sheetNotices(sheet)
@@ -202,6 +201,7 @@ export default function CompareTool({ active }: { active: boolean }) {
           notices,
         ),
       })
+      setOutput(null)
     } catch (error) {
       patch({ error: error instanceof Error ? error.message : '无法读取工作表。' })
     }
@@ -229,7 +229,9 @@ export default function CompareTool({ active }: { active: boolean }) {
   )
 
   const comparison = useMemo(() => {
-    if (!left.matrix || !right.matrix || !effectiveKey) return null
+    if (!left.matrix || !right.matrix) return null
+    if (!effectiveKey)
+      return { error: '两张表没有同名列，无法选择主键。请检查表头，或重新选择文件/工作表。' }
     try {
       return {
         report: compareTables(left.matrix, right.matrix, {
@@ -451,7 +453,7 @@ export default function CompareTool({ active }: { active: boolean }) {
 
   return (
     <main className="main-content compare-tool">
-      <p className="sr-only" role="status" aria-atomic="true">
+      <p className={busy ? 'compare-note' : 'sr-only'} role="status" aria-atomic="true">
         {busy
           ? '正在读取或导出表格，请稍候。'
           : validReport
@@ -711,7 +713,7 @@ export default function CompareTool({ active }: { active: boolean }) {
                 主键列
                 <Select
                   value={effectiveKey}
-                  disabled={!commons.length}
+                  disabled={busy || !commons.length}
                   onValueChange={setKeyColumn}
                 >
                   <SelectTrigger aria-label="主键列" className="font-normal">
@@ -769,6 +771,7 @@ export default function CompareTool({ active }: { active: boolean }) {
                   <Switch
                     aria-label="空格规范化"
                     checked={normalizeSpaces}
+                    disabled={busy}
                     onCheckedChange={(value) => {
                       setNormalizeSpaces(value)
                       setOutput(null)
@@ -788,6 +791,7 @@ export default function CompareTool({ active }: { active: boolean }) {
                             <input
                               type="checkbox"
                               checked={!ignored}
+                              disabled={busy}
                               onChange={() => {
                                 setIgnoredColumns((previous) =>
                                   ignored

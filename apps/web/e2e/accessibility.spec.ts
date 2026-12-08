@@ -13,22 +13,10 @@ const csv = (name = '明细.csv', text = '编号,名称,数量\n001,办公用品
 async function audit(page: Page, theme: 'light' | 'dark') {
   if (theme === 'dark') await expect(page.locator('html')).toHaveClass(/dark/)
   else await expect(page.locator('html')).not.toHaveClass(/dark/)
-  await expect(page.locator('body')).toHaveCSS(
-    'color',
-    theme === 'dark' ? 'rgb(228, 232, 242)' : 'rgb(37, 43, 57)',
-  )
-  // 工具箱自 2026-10-31 起使用重设计版前景色（docs/REDESIGN-STYLE-2026-10-30.md），网站首页保持原配色。
-  const toolsShell = new URL(page.url()).pathname.startsWith('/tools')
-  await expect(page.locator('h1:visible')).toHaveCSS(
-    'color',
-    toolsShell
-      ? theme === 'dark'
-        ? 'rgb(245, 245, 247)'
-        : 'rgb(29, 29, 31)'
-      : theme === 'dark'
-        ? 'rgb(228, 232, 242)'
-        : 'rgb(37, 43, 57)',
-  )
+  // 全站首页与工具箱共享前景色。
+  const foreground = theme === 'dark' ? 'rgb(245, 245, 247)' : 'rgb(29, 29, 31)'
+  await expect(page.locator('body')).toHaveCSS('color', foreground)
+  await expect(page.locator('h1:visible')).toHaveCSS('color', foreground)
   // WebKit 需完成主题重绘，避免在切换帧采到旧的继承色。
   await page.evaluate(
     () =>
@@ -51,7 +39,7 @@ async function audit(page: Page, theme: 'light' | 'dark') {
 }
 
 const routes = [
-  ['/', '欢迎来到 VAR。'],
+  ['/', '把杂乱，整理成可以交付的东西。'],
   ['/tools/', '全部工具'],
   ['/tools/#/text', '文本整理'],
   ['/tools/#/files', '文件格式转换'],
@@ -72,6 +60,31 @@ for (const theme of ['light', 'dark'] as const) {
       await audit(page, theme)
     })
   }
+  test(`${theme}: 手机端展开功能详情仍可阅读、操作与键盘访问`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 })
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' })
+    await page.goto('/tools/#cap-table')
+    await expect(page.getByRole('tab', { name: '表格工具', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(page.getByRole('tabpanel')).toContainText('使用限制')
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+    ).toBeLessThanOrEqual(1)
+    const collisions = await page.locator('.tool-card-wrap').evaluateAll(
+      (cards) =>
+        cards.filter((card) => {
+          const preview = card.querySelector('.tool-preview')?.getBoundingClientRect()
+          const actions = card.querySelector('.tool-card-foot')!.getBoundingClientRect()
+          return preview ? preview.bottom > actions.top + 1 : false
+        }).length,
+    )
+    expect(collisions).toBe(0)
+    await audit(page, theme)
+    await page.locator('.cap-summary').press('Enter')
+    await expect(page.getByRole('tabpanel')).toBeHidden()
+  })
   test(`${theme}: 文本输入、更多操作与设置弹窗`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' })
     await page.goto('/tools/#/text')
@@ -230,7 +243,9 @@ test('跳过导航、工具焦点、表格标签方向键与草稿离开保护',
     .getByRole('navigation', { name: '网站导航' })
     .getByRole('link', { name: '首页', exact: true })
     .click()
-  await expect(page.getByRole('heading', { name: '欢迎来到 VAR。', exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: '把杂乱，整理成可以交付的东西。', exact: true }),
+  ).toBeVisible()
 })
 
 test('320px 重排与文本间距调整后，所有入口无页面横向溢出', async ({ page }) => {
@@ -298,5 +313,7 @@ test('刷新有草稿时提示，取消保留内容；清空后无需离开提�
     .getByRole('navigation', { name: '网站导航' })
     .getByRole('link', { name: '首页', exact: true })
     .click()
-  await expect(page.getByRole('heading', { name: '欢迎来到 VAR。', exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: '把杂乱，整理成可以交付的东西。', exact: true }),
+  ).toBeVisible()
 })

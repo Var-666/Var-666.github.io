@@ -12,7 +12,7 @@ export const metadata: Metadata = {
   alternates: { canonical: '/' },
   icons: { icon: '/favicon.svg', apple: '/apple-touch-icon.png' },
 }
-export const viewport: Viewport = { themeColor: '#f7f8fa' }
+export const viewport: Viewport = { themeColor: '#f5f5f7' }
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (

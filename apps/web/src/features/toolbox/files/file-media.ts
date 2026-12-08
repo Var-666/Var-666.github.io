@@ -18,13 +18,17 @@ export const defaultImagesToPdfOptions: ImagesToPdfOptions = {
 export async function packOutputs(
   outputs: Iterable<OutputFile>,
   name: string,
+  signal?: AbortSignal,
 ): Promise<OutputFile> {
+  signal?.throwIfAborted()
   const { zipSync } = await import('fflate')
+  signal?.throwIfAborted()
   const files: Record<string, Uint8Array> = Object.create(null)
   let bytes = 0
   const parts: OutputFile[] = [],
     used = new Set<string>()
   for (const output of outputs) {
+    signal?.throwIfAborted()
     // fflate flattens names into a plain object, where this key would silently disappear.
     if (output.name === '__proto__') throw new Error('不支持此文件名，请先添加编号或修改名称。')
     bytes += output.blob.size
@@ -37,9 +41,13 @@ export async function packOutputs(
     while (used.has(fileName.normalize('NFC').toLowerCase()))
       fileName = `${stem} (${suffix++})${extension}`
     used.add(fileName.normalize('NFC').toLowerCase())
-    files[fileName] = new Uint8Array(await output.blob.arrayBuffer())
+    const buffer = await output.blob.arrayBuffer()
+    // Blob reads already in flight cannot be interrupted; never continue a cancelled archive.
+    signal?.throwIfAborted()
+    files[fileName] = new Uint8Array(buffer)
     parts.push({ ...output, name: fileName })
   }
+  signal?.throwIfAborted()
   const data = zipSync(files, { level: 0 })
   return {
     name,

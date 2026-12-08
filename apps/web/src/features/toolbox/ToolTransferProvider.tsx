@@ -56,6 +56,7 @@ export function ToolTransferProvider({ children }: { children: ReactNode }) {
       <FileIntakeDialog
         input={intake}
         onClose={() => setIntake(null)}
+        onReplaceFiles={(files) => setIntake({ files })}
         onChoose={(value) => {
           if (deliver(value)) setIntake(null)
         }}

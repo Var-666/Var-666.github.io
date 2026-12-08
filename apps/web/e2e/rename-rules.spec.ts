@@ -105,7 +105,7 @@ test('照片时间真实读取，不受时区偏移；缺失时间明确显示�
 })
 
 for (const theme of ['light', 'dark'] as const)
-  test(`390px ${theme}: 重命名快速与展开规则不溢出，修改时间和扩展名有预览`, async ({
+  test(`390px ${theme}: 原名与新名可核对，展开规则不溢出且修改时间和扩展名有预览`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -126,6 +126,11 @@ for (const theme of ['light', 'dark'] as const)
           lastModified: new Date(2026, 9, 27, 14, 30, 0).getTime(),
         }),
       )
+      data.items.add(
+        new File(['002'], 'Notes.TXT', {
+          lastModified: new Date(2026, 9, 27, 14, 30, 0).getTime(),
+        }),
+      )
       input.files = data.files
       input.dispatchEvent(new Event('change', { bubbles: true }))
     })
@@ -139,6 +144,15 @@ for (const theme of ['light', 'dark'] as const)
     await expect(page.getByRole('textbox', { name: '新文件名 Report.TXT' })).toHaveValue(
       '项目-2026-10-27_14-30-00_Report_001.md',
     )
+    await expect(page.getByRole('textbox', { name: '新文件名 Notes.TXT' })).toHaveValue(
+      '项目-2026-10-27_14-30-00_Notes_002.md',
+    )
+    for (const original of ['Report.TXT', 'Notes.TXT']) {
+      const row = page.locator('.rename-table tbody tr').filter({
+        has: page.getByRole('textbox', { name: `新文件名 ${original}`, exact: true }),
+      })
+      await expect(row.getByText(`原名：${original}`, { exact: true })).toBeVisible()
+    }
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
     ).toBeTruthy()

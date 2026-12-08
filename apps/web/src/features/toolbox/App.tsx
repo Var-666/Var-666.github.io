@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   GitCompare,
@@ -20,6 +21,7 @@ import {
   toggleFavoriteTool,
 } from './lib/storage'
 import { ToolLoader } from './ToolLoader'
+import { ToolPreview } from './components/ToolPreview'
 import { OfflineStatus } from './OfflineStatus'
 import { PROMISES, tools } from './tools'
 import { GlobalFileIntake, HomeFileDrop } from './FileIntake'
@@ -53,7 +55,7 @@ const readRoute = (): Route => {
 }
 
 function useOnline() {
-  const [online, setOnline] = useState(true)
+  const [online, setOnline] = useState(() => navigator.onLine)
   useEffect(() => {
     const on = () => setOnline(true)
     const off = () => setOnline(false)
@@ -107,7 +109,11 @@ function Intro({
       <h1 className="sr-only">全部工具</h1>
       <aside className="intro-aside tb-blur-in" style={{ animationDelay: '0.25s' }}>
         <div className="intro-status">
-          <span className={`status-pill${online ? ' is-online' : ' is-offline'}`}>
+          <span
+            className={`status-pill${online ? ' is-online' : ' is-offline'}`}
+            role="status"
+            aria-atomic="true"
+          >
             {online ? (
               <Wifi size={12} aria-hidden="true" />
             ) : (
@@ -130,6 +136,7 @@ function IconShelf() {
         style={{ animationDelay: '0.2s' }}
         tabIndex={0}
         aria-label="工具快捷入口，横向滚动"
+        aria-describedby="tool-shelf-hint"
       >
         {tools.map((tool) => (
           <li key={tool.id}>
@@ -160,6 +167,9 @@ function IconShelf() {
           </a>
         </li>
       </ul>
+      <p id="tool-shelf-hint" className="tool-shelf-hint">
+        左右滑动，查看全部 6 项工具 <ChevronRight size={14} aria-hidden="true" />
+      </p>
     </section>
   )
 }
@@ -168,186 +178,202 @@ function ToolCard({ tool, big }: { tool: (typeof tools)[number]; big: boolean })
   const primary = tool.modes?.[0]
   return (
     <a
-      className={`tool-card tb-reveal-y${big ? ' is-big' : ''}`}
+      className={`tool-card${big ? ' is-big' : ''}`}
       href={`#/${primary?.route ?? tool.id}`}
-      style={{ '--tool-glow': `${tool.color}33` } as CSSProperties}
       onPointerEnter={() => preloadTool(primary?.route ?? tool.id)}
       onFocus={() => preloadTool(primary?.route ?? tool.id)}
     >
-      <span className="hub-icon" style={{ background: tool.gradient }}>
-        <tool.icon size={big ? 28 : 24} />
-      </span>
-      <div className="tool-card-body">
-        <p className="tool-tags">{tool.tags.join(' · ')}</p>
+      <div className="tool-card-head">
+        <span className="hub-icon" style={{ background: tool.gradient }} aria-hidden="true">
+          <tool.icon size={24} />
+        </span>
         <h2>
           {tool.title}
-          <ArrowUpRight size={16} />
+          <ArrowUpRight size={16} aria-hidden="true" />
         </h2>
-        <p className="tool-card-tagline">{tool.tagline}</p>
+      </div>
+      <div className="tool-card-body">
         <p>{tool.description}</p>
-        {big && (
-          <ul className="tool-features">
-            {tool.features.slice(0, 4).map((feature) => (
-              <li key={feature.title}>
-                <feature.icon size={15} style={{ color: tool.color }} aria-hidden="true" />
-                {feature.title}
-              </li>
-            ))}
-          </ul>
-        )}
+        {big && <ToolPreview id={tool.id} />}
       </div>
     </a>
   )
 }
 
-function AllTools({
+function ToolOverview({
   favorites,
   onToggleFavorite,
 }: {
   favorites: string[]
   onToggleFavorite: (id: string) => void
 }) {
-  return (
-    <section className="all-tools">
-      <h2 className="section-title">
-        工具一览。
-        <span className="section-sub">五个入口，覆盖日常文件杂事。</span>
-      </h2>
-      <div className="tool-grid">
-        {tools.map((tool, index) => {
-          const big = index < 2
-          const favorite = favorites.includes(tool.id)
-          return (
-            <div key={tool.id} className={`tool-card-wrap tb-reveal ${SHELF_SPANS[index]}`}>
-              <ToolCard tool={tool} big={big} />
-              <div className="tool-card-foot">
-                {tool.modes && (
-                  <>
-                    <a className="tool-btn" href={`#/${tool.modes[0].route}`}>
-                      {tool.modes[0].label}
-                    </a>
-                    <a className="tool-alt" href={`#/${tool.modes[1].route}`}>
-                      {tool.modes[1].label}
-                      <ChevronRight size={15} />
-                    </a>
-                  </>
-                )}
-                {!tool.modes && (
-                  <a className="tool-btn" href={`#/${tool.id}`}>
-                    打开
-                  </a>
-                )}
-                <a className="tool-more" href={`#cap-${tool.id}`}>
-                  功能详解
-                  <ChevronRight size={15} />
-                </a>
-              </div>
-              <button
-                type="button"
-                className={`tool-favorite${favorite ? ' is-favorite' : ''}`}
-                aria-pressed={favorite}
-                aria-label={`${favorite ? '取消收藏' : '收藏'}${tool.title}`}
-                onClick={() => onToggleFavorite(tool.id)}
-              >
-                <Star size={15} fill={favorite ? 'currentColor' : 'none'} />
-              </button>
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
-}
-
-function Capabilities() {
   const [active, setActive] = useState(tools[0].id)
+  const disclosure = useRef<HTMLDetailsElement>(null)
+  const revealFrame = useRef<number | null>(null)
+  const revealDetails = useCallback((id: string) => {
+    setActive(id)
+    if (disclosure.current) disclosure.current.open = true
+    if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current)
+    revealFrame.current = requestAnimationFrame(() => {
+      disclosure.current?.querySelector('summary')?.focus({ preventScroll: true })
+      document.getElementById('capabilities')?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'instant'
+          : 'smooth',
+        block: 'start',
+      })
+      revealFrame.current = null
+    })
+  }, [])
   useEffect(() => {
     const sync = () => {
-      const match = window.location.hash.match(/^#cap-(\w+)/)
-      if (match && tools.some((tool) => tool.id === match[1])) {
-        setActive(match[1])
-        document.getElementById('capabilities')?.scrollIntoView({ behavior: 'smooth' })
-      }
+      const match = window.location.hash.match(/^#cap-(\w+)$/)
+      if (match && tools.some((tool) => tool.id === match[1])) revealDetails(match[1])
     }
     sync()
     window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
-  }, [])
-  const tool = tools.find((item) => item.id === active) ?? tools[0]
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current)
+    }
+  }, [revealDetails])
   return (
-    <section id="capabilities" className="capabilities">
-      <h2 className="section-title">
-        功能详解。
-        <span className="section-sub">每个工具都能做什么。</span>
-      </h2>
-      <div role="tablist" aria-label="选择工具" className="cap-tabs">
-        {tools.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={item.id === active}
-            aria-controls="cap-panel"
-            className={`cap-tab${item.id === active ? ' is-active' : ''}`}
-            onClick={() => setActive(item.id)}
-          >
-            {item.title}
-          </button>
-        ))}
-      </div>
-      <div
-        id="cap-panel"
-        className="cap-panel tb-blur-in"
-        role="tabpanel"
-        aria-label={`${tool.title}功能详解`}
-        key={tool.id}
-      >
-        <div className="cap-side">
-          <span className="hub-icon cap-icon" style={{ background: tool.gradient }}>
-            <tool.icon size={36} />
-          </span>
-          <p className="cap-title">{tool.title}</p>
-          <p className="cap-tagline">{tool.tagline}</p>
-          <p className="cap-label">使用限制</p>
-          <ul className="cap-limits">
-            {tool.limits.map((limit) => (
-              <li key={limit}>{limit}</li>
-            ))}
-          </ul>
-          <div className="cap-actions">
-            {(tool.modes ?? [{ route: tool.id, label: `打开${tool.title}` }]).map((mode, index) => (
-              <a
-                key={mode.route}
-                className={index === 0 ? 'tool-btn' : 'tool-alt'}
-                href={`#/${mode.route}`}
+    <>
+      <section className="all-tools">
+        <h2 className="section-title">
+          工具一览。
+          <span className="section-sub">五个入口，覆盖日常文件杂事。</span>
+        </h2>
+        <div className="tool-grid">
+          {tools.map((tool, index) => {
+            const big = index < 2
+            const favorite = favorites.includes(tool.id)
+            return (
+              <div
+                key={tool.id}
+                className={`tool-card-wrap ${SHELF_SPANS[index]}${big ? ' is-featured' : ''}`}
               >
-                {mode.label}
-                {index === 0 ? (
-                  <ArrowUpRight size={15} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={15} aria-hidden="true" />
-                )}
-              </a>
-            ))}
-          </div>
+                <ToolCard tool={tool} big={big} />
+                <div className="tool-card-foot">
+                  {tool.modes && (
+                    <>
+                      <a className="tool-btn" href={`#/${tool.modes[0].route}`}>
+                        {tool.modes[0].label}
+                      </a>
+                      <a className="tool-alt" href={`#/${tool.modes[1].route}`}>
+                        {tool.modes[1].label}
+                        <ChevronRight size={15} />
+                      </a>
+                    </>
+                  )}
+                  {!tool.modes && (
+                    <a className="tool-btn" href={`#/${tool.id}`}>
+                      打开
+                    </a>
+                  )}
+                  <a
+                    className="tool-more"
+                    href={`#cap-${tool.id}`}
+                    aria-label={`${tool.title}功能详解`}
+                    onClick={() => {
+                      // 同一个详情链接再次点击时，hash 不变，也要重新展开。
+                      if (window.location.hash === `#cap-${tool.id}`) revealDetails(tool.id)
+                    }}
+                  >
+                    功能详解
+                    <ChevronRight size={15} />
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  className={`tool-favorite${favorite ? ' is-favorite' : ''}`}
+                  aria-pressed={favorite}
+                  aria-label={`${favorite ? '取消收藏' : '收藏'}${tool.title}`}
+                  onClick={() => onToggleFavorite(tool.id)}
+                >
+                  <Star size={15} fill={favorite ? 'currentColor' : 'none'} />
+                </button>
+              </div>
+            )
+          })}
         </div>
-        <ul className="cap-grid">
-          {tool.features.map((feature) => (
-            <li key={feature.title}>
-              <span
-                className="cap-feature-icon"
-                style={{ background: `${tool.color}1f`, color: tool.color }}
-                aria-hidden="true"
-              >
-                <feature.icon size={20} />
-              </span>
-              <p className="cap-feature-title">{feature.title}</p>
-              <p className="cap-feature-body">{feature.body}</p>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </section>
+      </section>
+      <section id="capabilities" className="capabilities" aria-labelledby="capabilities-title">
+        <h2 id="capabilities-title" className="sr-only">
+          功能详解
+        </h2>
+        <details ref={disclosure} className="cap-disclosure">
+          <summary className="cap-summary">
+            <span>功能与使用限制</span>
+            <span className="cap-summary-hint">按需查看</span>
+            <ChevronDown size={18} aria-hidden="true" />
+          </summary>
+          <Tabs value={active} onValueChange={setActive} className="cap-content">
+            <TabsList aria-label="选择工具" className="cap-tabs">
+              {tools.map((item) => (
+                <TabsTrigger key={item.id} value={item.id} className="cap-tab">
+                  {item.title}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {tools.map((tool) => (
+              <TabsContent key={tool.id} value={tool.id} className="cap-panel">
+                <div className="cap-side">
+                  <span
+                    className="hub-icon cap-icon"
+                    style={{ background: tool.gradient }}
+                    aria-hidden="true"
+                  >
+                    <tool.icon size={28} />
+                  </span>
+                  <p className="cap-title">{tool.title}</p>
+                  <p className="cap-tagline">{tool.tagline}</p>
+                  <p className="cap-label">使用限制</p>
+                  <ul className="cap-limits">
+                    {tool.limits.map((limit) => (
+                      <li key={limit}>{limit}</li>
+                    ))}
+                  </ul>
+                  <div className="cap-actions">
+                    {(tool.modes ?? [{ route: tool.id, label: `打开${tool.title}` }]).map(
+                      (mode, index) => (
+                        <a
+                          key={mode.route}
+                          className={index === 0 ? 'tool-btn' : 'tool-alt'}
+                          href={`#/${mode.route}`}
+                        >
+                          {mode.label}
+                          {index === 0 ? (
+                            <ArrowUpRight size={15} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={15} aria-hidden="true" />
+                          )}
+                        </a>
+                      ),
+                    )}
+                  </div>
+                </div>
+                <ul className="cap-grid">
+                  {tool.features.map((feature) => (
+                    <li key={feature.title}>
+                      <span
+                        className="cap-feature-icon"
+                        style={{ background: `${tool.color}1f`, color: tool.color }}
+                        aria-hidden="true"
+                      >
+                        <feature.icon size={20} />
+                      </span>
+                      <p className="cap-feature-title">{feature.title}</p>
+                      <p className="cap-feature-body">{feature.body}</p>
+                    </li>
+                  ))}
+                </ul>
+              </TabsContent>
+            ))}
+          </Tabs>
+        </details>
+      </section>
+    </>
   )
 }
 
@@ -373,7 +399,7 @@ function Promises() {
       </div>
       <div className="promises-shelf" ref={shelf} tabIndex={0} aria-label="本站承诺，横向滚动浏览">
         {PROMISES.map((promise) => (
-          <div key={promise.title} className="promise-card tb-reveal">
+          <div key={promise.title} className="promise-card">
             <promise.icon
               size={34}
               strokeWidth={1.6}
@@ -568,13 +594,12 @@ export default function App() {
               </div>
             </section>
           )}
-          <AllTools
+          <ToolOverview
             favorites={favorites}
             onToggleFavorite={(id) =>
               setFavorites(toggleFavoriteTool(preferenceStorage, id, toolIds))
             }
           />
-          <Capabilities />
           <Promises />
         </main>
       )}

@@ -14,35 +14,46 @@ export type PdfPageEntry = {
   selected: boolean
 }
 
-export async function loadOrganizablePdf(bytes: Uint8Array) {
+export async function loadOrganizablePdf(bytes: Uint8Array, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const { PDFDocument, PDFName, PDFDict } = await import('pdf-lib')
+  signal?.throwIfAborted()
   let document: PDFDocument
+  let count: number
+  let unsupported = false
   try {
     document = await PDFDocument.load(bytes, { updateMetadata: false })
+    signal?.throwIfAborted()
+    count = document.getPageCount()
+    if (count > 0 && count <= 100) {
+      const form = document.getForm()
+      unsupported = Boolean(
+        form.hasXFA() ||
+        form.getFields().length ||
+        document.catalog.has(PDFName.of('Perms')) ||
+        document.getPages().some((page) => {
+          const annotations = page.node.Annots()
+          return annotations?.asArray().some((ref) => {
+            const annotation = document.context.lookup(ref)
+            return (
+              annotation instanceof PDFDict &&
+              annotation.get(PDFName.of('Subtype')) === PDFName.of('Widget')
+            )
+          })
+        }),
+      )
+    }
   } catch (error) {
+    signal?.throwIfAborted()
     if (error instanceof Error && /encrypt/i.test(error.message))
       throw new EncryptedPdfError('PDF 已加密，请输入打开密码解密后再导入。', { cause: error })
-    throw new Error('无法读取 PDF，请检查文件是否损坏。', { cause: error })
+    throw new Error(
+      '无法读取 PDF，文件可能损坏或页面结构不完整。请重新导出为普通 PDF 后再选择文件。',
+      { cause: error },
+    )
   }
-  if (!document.getPageCount() || document.getPageCount() > 100)
-    throw new Error('单个 PDF 需要有 1–100 页。')
-  const form = document.getForm()
-  if (
-    form.hasXFA() ||
-    form.getFields().length ||
-    document.catalog.has(PDFName.of('Perms')) ||
-    document.getPages().some((page) => {
-      const annotations = page.node.Annots()
-      return annotations?.asArray().some((ref) => {
-        const annotation = document.context.lookup(ref)
-        return (
-          annotation instanceof PDFDict &&
-          annotation.get(PDFName.of('Subtype')) === PDFName.of('Widget')
-        )
-      })
-    })
-  )
-    throw new Error('暂不支持带表单或数字签名的 PDF，请使用普通 PDF 副本。')
+  if (!count || count > 100) throw new Error('单个 PDF 需要有 1–100 页。')
+  if (unsupported) throw new Error('暂不支持带表单或数字签名的 PDF，请使用普通 PDF 副本。')
   return document
 }
 
@@ -50,10 +61,12 @@ export async function organizePdf(
   sources: Map<string, PDFDocument>,
   pages: PdfPageEntry[],
   options: PdfOutputOptions = {},
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   const selected = pages.filter((page) => page.selected)
   if (!selected.length || selected.length > 100) throw new Error('请选择 1–100 页后导出。')
-  return buildOrganizedPdf(sources, selected, options)
+  return buildOrganizedPdf(sources, selected, options, signal)
 }
 
 /** 拆分模式：each=每页一个文件；every=每 N 页一个；ranges=按页码段（如 1-3,5） */
@@ -102,13 +115,17 @@ export async function organizePdfSegments(
   selected: PdfPageEntry[],
   segments: number[][],
   options: PdfOutputOptions = {},
+  signal?: AbortSignal,
 ): Promise<{ name: string; blob: Blob; pages: number }[]> {
+  signal?.throwIfAborted()
   if (segments.length < 1 || segments.length > 100) throw new Error('拆分份数需要在 1–100 之间。')
   const outputs: { name: string; blob: Blob; pages: number }[] = []
   for (const [index, segment] of segments.entries()) {
+    signal?.throwIfAborted()
     const entries = segment.map((position) => selected[position - 1])
     if (entries.some((entry) => !entry)) throw new Error('页码段超出所选页面范围。')
-    const blob = await buildOrganizedPdf(sources, entries, options)
+    const blob = await buildOrganizedPdf(sources, entries, options, signal)
+    signal?.throwIfAborted()
     outputs.push({
       name: `拆分-${String(index + 1).padStart(2, '0')}.pdf`,
       blob,
@@ -122,9 +139,13 @@ async function buildOrganizedPdf(
   sources: Map<string, PDFDocument>,
   selected: PdfPageEntry[],
   options: PdfOutputOptions,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   const { PDFDocument, degrees, StandardFonts, rgb } = await import('pdf-lib')
+  signal?.throwIfAborted()
   const output = await PDFDocument.create()
+  signal?.throwIfAborted()
   if (
     options.numbering &&
     (!Number.isInteger(options.numbering.start) ||
@@ -141,8 +162,13 @@ async function buildOrganizedPdf(
   )
     throw new Error('水印大小或不透明度无效。')
   const font = options.numbering ? await output.embedFont(StandardFonts.Helvetica) : null
+  signal?.throwIfAborted()
   const watermark = options.watermark ? await output.embedPng(options.watermark.bytes) : null
+  signal?.throwIfAborted()
   for (const [index, page] of selected.entries()) {
+    // Yield between pages so a cancel click can reach the next boundary; synchronous library work cannot be interrupted.
+    if (signal) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    signal?.throwIfAborted()
     const source = sources.get(page.sourceId)
     if (
       !source ||
@@ -153,6 +179,7 @@ async function buildOrganizedPdf(
     )
       throw new Error('页面信息无效，请重新添加文件。')
     const [copy] = await output.copyPages(source, [page.index])
+    signal?.throwIfAborted()
     copy.setRotation(degrees((((copy.getRotation().angle + page.rotation) % 360) + 360) % 360))
     output.addPage(copy)
     const box = copy.getCropBox(),
@@ -199,7 +226,9 @@ async function buildOrganizedPdf(
       })
     }
   }
+  signal?.throwIfAborted()
   const bytes = await output.save({ addDefaultPage: false })
+  signal?.throwIfAborted()
   if (bytes.length > 100 * 1024 * 1024) throw new Error('输出超过 100 MB，请减少页面数量。')
   return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
 }

@@ -302,3 +302,36 @@ test('混合PDF与图片从全局任务直接进入同一页面列表', async ({
   await expect(page.locator('.pdf-page')).toHaveCount(2)
   await expect(page.locator('.pdf-page-origin').filter({ hasText: 'photo.png' })).toBeVisible()
 })
+
+test('导入超限或移除所有文件后，可在原窗口用键盘重新选择并继续任务', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/tools/')
+  await intake(
+    page,
+    Array.from({ length: 101 }, (_, index) => csv(`${index}.csv`, '编号,名称\n001,原内容')),
+  )
+  const dialog = page.getByRole('dialog', { name: '你想做什么？' })
+  await expect(dialog.getByRole('alert')).toContainText('一次最多选择 100 个文件')
+  await expect(dialog).toContainText('101 个文件')
+  const retry = dialog.getByRole('button', { name: '重新选择文件', exact: true })
+  await retry.focus()
+  const firstChooser = page.waitForEvent('filechooser')
+  await retry.press('Enter')
+  await (await firstChooser).setFiles(csv('selected.csv', '编号,名称\n001,原内容'))
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await dialog
+    .getByRole('button', { name: '移除待处理文件 selected.csv', exact: true })
+    .press('Enter')
+  await expect(dialog.getByRole('status')).toHaveText('没有待处理文件，可以重新选择。')
+  await expect(retry).toBeFocused()
+  const secondChooser = page.waitForEvent('filechooser')
+  await retry.press('Enter')
+  await (
+    await secondChooser
+  ).setFiles([csv('old.csv', '编号,名称\n001,旧值'), csv('new.csv', '编号,名称\n001,新值')])
+  await task(page, '比较两份表格差异')
+  await expect(page.getByText('修改 1', { exact: true })).toBeVisible()
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+  ).toBeLessThanOrEqual(1)
+})

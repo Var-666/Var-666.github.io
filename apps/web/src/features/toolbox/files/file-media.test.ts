@@ -88,6 +88,59 @@ test('packing consumes generators only up to the byte boundary and preserves dup
   )
 })
 
+test('packing respects cancellation before reading and ignores the pending file without reading the next', async () => {
+  const cancelled = new AbortController()
+  cancelled.abort()
+  await assert.rejects(packOutputs([], 'cancelled.zip', cancelled.signal), { name: 'AbortError' })
+
+  const controller = new AbortController()
+  let release = () => {}
+  let entered = () => {}
+  let nextReads = 0
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const gate = new Promise<ArrayBuffer>((resolve) => {
+    release = () => resolve(new Uint8Array([1, 2, 3]).buffer)
+  })
+  const first = new Blob(['one'])
+  const second = new Blob(['two'])
+  Object.defineProperty(first, 'arrayBuffer', {
+    value: async () => {
+      entered()
+      return gate
+    },
+  })
+  Object.defineProperty(second, 'arrayBuffer', {
+    value: async () => {
+      nextReads++
+      return new Uint8Array([4]).buffer
+    },
+  })
+  const packing = packOutputs(
+    [
+      { name: 'one.txt', blob: first },
+      { name: 'two.txt', blob: second },
+    ],
+    'cancelled.zip',
+    controller.signal,
+  )
+  const rejected = assert.rejects(packing, { name: 'AbortError' })
+  await started
+  controller.abort()
+  release()
+  await rejected
+  assert.equal(nextReads, 0)
+
+  const result = await packOutputs(
+    [{ name: 'fresh.txt', blob: new Blob(['fresh']) }],
+    'fresh.zip',
+    new AbortController().signal,
+  )
+  const files = unzipSync(new Uint8Array(await result.blob.arrayBuffer()))
+  assert.equal(new TextDecoder().decode(files['fresh.txt']), 'fresh')
+})
+
 test(
   'imagesToPdf renders centered cover crops and uncropped contain on each sheet and orientation',
   { skip: !canvasRuntime && 'PDF.js optional @napi-rs/canvas backend is not installed' },

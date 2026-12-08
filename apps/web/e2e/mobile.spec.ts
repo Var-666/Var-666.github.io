@@ -1,4 +1,26 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+async function expectComfortableTargets(page: Page) {
+  const sizes = await page
+    .locator(
+      '.app-shell button:not([role="switch"]):not([role="checkbox"]), .app-shell a[download], .app-shell .editor-tools > label',
+    )
+    .evaluateAll((elements) =>
+      elements.flatMap((element) => {
+        const box = element.getBoundingClientRect()
+        if (!box.width || !box.height) return []
+        return [
+          {
+            name: element.getAttribute('aria-label') ?? element.textContent?.trim(),
+            width: box.width,
+            height: box.height,
+          },
+        ]
+      }),
+    )
+  expect(sizes.length).toBeGreaterThan(0)
+  expect(sizes.filter((box) => box.width < 43.5 || box.height < 43.5)).toEqual([])
+}
 
 // 390px 手机宽度核对：核心控件可达、无横向溢出（溢出是移动端最常见的回归）
 test.use({ viewport: { width: 390, height: 844 } })
@@ -73,4 +95,55 @@ test('表格工具：选项行换行且不溢出', async ({ page }) => {
     page.getByRole('button', { name: '添加表格文件（CSV / XLSX，最多 10 个）' }),
   ).toBeVisible()
   await expectNoHorizontalOverflow(page)
+})
+
+for (const width of [320, 390]) {
+  test(`${width}px: 文本页签、导入与结果按钮具有舒适点击区域`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/tools/#/text')
+    await expect(page.getByRole('heading', { name: '文本整理', exact: true })).toBeVisible()
+    await page.getByRole('textbox', { name: '原始文本', exact: true }).fill('  手机   整理')
+    await expect(page.getByRole('status').filter({ hasText: '文本整理已完成' })).toBeAttached()
+    await expectComfortableTargets(page)
+    await page.getByRole('tab', { name: '整理结果', exact: true }).click()
+    const result = page.getByRole('textbox', { name: '整理结果', exact: true })
+    await expect(result).toBeVisible()
+    await expect(result).toHaveValue('手机 整理')
+    await expectComfortableTargets(page)
+    await expectNoHorizontalOverflow(page)
+  })
+
+  test(`${width}px: 文件模式与重命名队列操作扩大后仍可达`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/tools/#/files')
+    await expect(page.getByRole('heading', { name: '文件格式转换', exact: true })).toBeVisible()
+    await expectComfortableTargets(page)
+    await expectNoHorizontalOverflow(page)
+    await page.goto('/tools/#/rename')
+    await page.setInputFiles('input[aria-label="选择需要重命名的文件"]', [
+      { name: '一个很长的原始文件名-a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') },
+      { name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from('b') },
+    ])
+    await expect(page.locator('.rename-new input')).toHaveCount(2)
+    await expectComfortableTargets(page)
+    await page.getByRole('button', { name: /生成 ZIP/ }).click()
+    await expect(page.locator('a[download]')).toBeVisible()
+    await expectComfortableTargets(page)
+    await expectNoHorizontalOverflow(page)
+  })
+}
+
+test('手机快捷工具提示可横向查看，末尾入口获得焦点后仍可进入', async ({ page }) => {
+  await page.goto('/tools/')
+  await expect(page.getByText('左右滑动，查看全部 6 项工具')).toBeVisible()
+  const shelf = page.locator('.tool-shelf')
+  await expect(shelf).toHaveAttribute('aria-describedby', 'tool-shelf-hint')
+  const compare = shelf.getByRole('link', { name: '表格对比', exact: true })
+  await compare.focus()
+  await expect.poll(() => shelf.evaluate((list) => list.scrollLeft)).toBeGreaterThan(0)
+  const bounds = await compare.boundingBox()
+  expect(bounds!.x).toBeGreaterThanOrEqual(0)
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(391)
+  await compare.press('Enter')
+  await expect(page.getByRole('heading', { name: '表格对比', exact: true })).toBeVisible()
 })

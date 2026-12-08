@@ -63,6 +63,7 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
   const [overrides, setOverrides] = useState<Record<number, string>>({})
   const [nameList, setNameList] = useState('')
   const [packing, setPacking] = useState(false)
+  const [packNotice, setPackNotice] = useState('')
   const [readingDates, setReadingDates] = useState(false)
   const [dragging, setDragging] = useState(false)
   // 头部「说明与限制」折叠开关（纯展示状态，照 files/table 先例）
@@ -72,6 +73,8 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   const resultUrl = useRef('')
   const running = useRef(false)
+  const packController = useRef<AbortController | null>(null)
+  const packButton = useRef<HTMLButtonElement>(null)
   const mounted = useRef(true)
   useEffect(() => {
     if (!active) setDragging(false)
@@ -80,6 +83,8 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
     mounted.current = true
     return () => {
       mounted.current = false
+      packController.current?.abort()
+      packController.current = null
       URL.revokeObjectURL(resultUrl.current)
     }
   }, [])
@@ -147,23 +152,44 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
   }
   const pack = async () => {
     if (running.current || !files.length || errors || previewPending || readingDates) return
+    const controller = new AbortController()
+    packController.current = controller
     running.current = true
     setPacking(true)
-    invalidate()
+    setPackNotice('')
     try {
       const output = await packOutputs(
         files.map((entry, index) => ({ name: preview[index].name, blob: entry.file })),
         '重命名文件.zip',
+        controller.signal,
       )
-      if (!mounted.current) return
+      if (!mounted.current || controller.signal.aborted || packController.current !== controller)
+        return
+      invalidate()
       resultUrl.current = URL.createObjectURL(output.blob)
       setResult(resultUrl.current)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '打包失败，请减少文件数量后重试。')
+      if (!controller.signal.aborted && mounted.current)
+        toast.error(error instanceof Error ? error.message : '打包失败，请减少文件数量后重试。')
     } finally {
-      running.current = false
-      if (mounted.current) setPacking(false)
+      if (packController.current === controller) {
+        packController.current = null
+        running.current = false
+        if (mounted.current) setPacking(false)
+      }
     }
+  }
+  const cancelPack = () => {
+    const controller = packController.current
+    if (!controller) return
+    packController.current = null
+    controller.abort()
+    running.current = false
+    setPacking(false)
+    setPackNotice('已取消打包，文件和命名规则已保留，可以调整后重新生成。')
+    requestAnimationFrame(() => {
+      if (mounted.current) packButton.current?.focus({ preventScroll: true })
+    })
   }
   return (
     <main className="main-content rename-tool">
@@ -385,6 +411,9 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
                           <td
                             className={`${row.error ? 'rename-error' : 'rename-new'} ${cell} px-3!`}
                           >
+                            <span className="mb-1 block text-[11px] text-tb-mute [overflow-wrap:anywhere] md:hidden">
+                              原名：{entry.file.name}
+                            </span>
                             <div className="flex min-w-0 items-center gap-1">
                               <input
                                 aria-label={`新文件名 ${entry.file.name}`}
@@ -412,13 +441,14 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
                                   type="button"
                                   aria-label={`还原 ${entry.file.name} 的生成名`}
                                   disabled={packing || readingDates}
-                                  onClick={() =>
+                                  onClick={() => {
+                                    invalidate()
                                     setOverrides((previous) => {
                                       const next = { ...previous }
                                       delete next[index]
                                       return next
                                     })
-                                  }
+                                  }}
                                   className="grid size-7 shrink-0 place-items-center rounded-full text-tb-mute transition hover:bg-tb-chip hover:text-tb-fg disabled:opacity-30"
                                 >
                                   <RotateCcw size={13} />
@@ -451,6 +481,15 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
                                 onClick={() => {
                                   if (running.current) return
                                   invalidate()
+                                  setOverrides((previous) => {
+                                    const next: Record<number, string> = {}
+                                    for (const [key, name] of Object.entries(previous)) {
+                                      const position = Number(key)
+                                      if (position !== index)
+                                        next[position > index ? position - 1 : position] = name
+                                    }
+                                    return next
+                                  })
                                   setFiles((previous) =>
                                     previous.filter((item) => item.id !== entry.id),
                                   )
@@ -621,6 +660,11 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
           </TbCard>
         </aside>
       </div>
+      {packNotice && (
+        <p className="tool-task-note" role="status">
+          {packNotice}
+        </p>
+      )}
       <div className="workbench-actions">
         <div className="workbench-status">
           <span>
@@ -663,7 +707,13 @@ export default function RenameTool({ active = true }: { active?: boolean }) {
               </a>
             </Button>
           )}
+          {packing && (
+            <Button variant="outline" onClick={cancelPack}>
+              取消打包
+            </Button>
+          )}
           <Button
+            ref={packButton}
             disabled={
               !files.length || errors > 0 || previewPending || readingDates || packing || !!result
             }

@@ -156,7 +156,7 @@ test('首次离线准备后，未访问过的六个工具与本地字体都可�
 test.describe('懒加载失败恢复（不依赖 SW 预热）', () => {
   test.use({ serviceWorkers: 'block' })
 
-  test('工具首次加载不闪现文字，导航可用且返回后草稿保留', async ({ page }) => {
+  test('工具首次加载时显示等待说明，导航可用且返回后草稿保留', async ({ page }) => {
     let resume = () => {}
     const paused = new Promise<void>((resolve) => {
       resume = resolve
@@ -172,7 +172,9 @@ test.describe('懒加载失败恢复（不依赖 SW 预热）', () => {
     try {
       const pending = page.getByRole('status', { name: '正在加载PDF 页面整理', exact: true })
       await expect(pending).toHaveAttribute('aria-busy', 'true')
-      await expect(pending).toHaveText('')
+      await expect(pending).toContainText('首次打开可能稍慢。')
+      await expect(pending).toContainText('已填写的内容会保留。')
+      await expect(pending.getByRole('link', { name: '返回全部工具' })).toBeVisible()
       await expect(navigation).toBeVisible()
     } finally {
       resume()

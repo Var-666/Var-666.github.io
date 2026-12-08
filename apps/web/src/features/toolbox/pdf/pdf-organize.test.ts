@@ -1,7 +1,7 @@
 import type { PDFRawStream as RawStream } from 'pdf-lib'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PDFDocument, PDFName, degrees } from 'pdf-lib'
+import { PDFDocument, PDFName, PDFNumber, degrees } from 'pdf-lib'
 import {
   loadOrganizablePdf,
   organizePdf,
@@ -78,6 +78,68 @@ test('certified documents, invalid files and oversized page counts are rejected'
   for (let i = 0; i < 101; i++) big.addPage()
   await assert.rejects(loadOrganizablePdf(await big.save()), /100 页/)
 })
+test('页面树与表单结构损坏显示可执行中文提示，而非内部库异常', async () => {
+  const malformed: Uint8Array[] = [new TextEncoder().encode('%PDF-1.7\nthis is invalid')]
+  const missingTree = await PDFDocument.create()
+  missingTree.addPage()
+  missingTree.catalog.delete(PDFName.of('Pages'))
+  malformed.push(await missingTree.save({ addDefaultPage: false }))
+  const badForm = await PDFDocument.create()
+  badForm.addPage()
+  badForm.catalog.set(PDFName.of('AcroForm'), PDFNumber.of(42))
+  malformed.push(await badForm.save({ updateFieldAppearances: false }))
+  for (const bytes of malformed)
+    await assert.rejects(loadOrganizablePdf(bytes), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /文件可能损坏或页面结构不完整/)
+      assert.match(error.message, /重新导出为普通 PDF 后再选择文件/)
+      assert.doesNotMatch(error.message, /Cannot read|undefined|Expected instance/)
+      assert.ok(error.cause)
+      return true
+    })
+})
+
+test('导出取消在页面边界停止，不继续复制后续页，也不修改源文档', async () => {
+  const source = await PDFDocument.create()
+  source.addPage([200, 300])
+  source.addPage([400, 500])
+  const controller = new AbortController()
+  let copies = 0
+  const original = PDFDocument.prototype.copyPages
+  PDFDocument.prototype.copyPages = async function (...args: Parameters<typeof original>) {
+    copies++
+    const result = await original.apply(this, args)
+    controller.abort()
+    return result
+  }
+  try {
+    await assert.rejects(
+      organizePdf(new Map([['a', source]]), [entry('a', 0), entry('a', 1)], {}, controller.signal),
+      (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
+    )
+    assert.equal(copies, 1)
+    assert.equal(source.getPageCount(), 2)
+    assert.deepEqual(
+      source.getPages().map((page) => page.getSize()),
+      [
+        { width: 200, height: 300 },
+        { width: 400, height: 500 },
+      ],
+    )
+  } finally {
+    PDFDocument.prototype.copyPages = original
+  }
+})
+
+test('拆分已取消时不开始生成任何输出', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    organizePdfSegments(new Map(), [], [[1]], {}, controller.signal),
+    (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
+  )
+})
+
 test('empty selections and invalid page references or angles cannot produce a misleading PDF', async () => {
   const doc = await PDFDocument.create()
   doc.addPage()

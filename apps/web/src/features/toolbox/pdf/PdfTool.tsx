@@ -41,6 +41,11 @@ import { ToolHead } from '../components/ToolHead'
 import { TbCard } from '../components/tb'
 import { tools } from '../tools'
 
+type PdfOperation = {
+  controller: AbortController
+  pendingTasks: Set<PDFDocumentLoadingTask>
+}
+
 type Source = {
   id: string
   file: File
@@ -125,6 +130,7 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
   const resultUrl = useRef('')
   const urls = useRef(new Set<string>())
   const running = useRef(false)
+  const operation = useRef<PdfOperation | null>(null)
   const mounted = useRef(true)
   const previewTrigger = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
@@ -133,6 +139,9 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
     const currentUrls = urls.current
     return () => {
       mounted.current = false
+      operation.current?.controller.abort()
+      operation.current = null
+      running.current = false
       URL.revokeObjectURL(resultUrl.current)
       for (const url of currentUrls) URL.revokeObjectURL(url)
       currentUrls.clear()
@@ -191,28 +200,84 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
       ),
     ])
   }
-  const loadSource = async (file: File, pdfFile?: File): Promise<Source> => {
+  const releaseOperationTasks = (current: PdfOperation) => {
+    for (const task of current.pendingTasks) {
+      tasks.current.delete(task)
+      void task.destroy().catch(() => {})
+    }
+    current.pendingTasks.clear()
+  }
+  const checkOperation = (current: PdfOperation) => {
+    current.controller.signal.throwIfAborted()
+    if (!mounted.current || operation.current !== current)
+      throw new DOMException('本次 PDF 操作已取消。', 'AbortError')
+  }
+  const beginOperation = (label: string) => {
+    if (running.current) return null
+    const current: PdfOperation = {
+      controller: new AbortController(),
+      pendingTasks: new Set(),
+    }
+    operation.current = current
+    running.current = true
+    setBusy(true)
+    setMessage(label)
+    return current
+  }
+  const finishOperation = (current: PdfOperation) => {
+    releaseOperationTasks(current)
+    if (operation.current !== current) return
+    operation.current = null
+    running.current = false
+    if (mounted.current) {
+      setBusy(false)
+      setMessage('')
+    }
+  }
+  const cancelOperation = () => {
+    const current = operation.current
+    if (!current) return
+    operation.current = null
+    current.controller.abort()
+    releaseOperationTasks(current)
+    running.current = false
+    setBusy(false)
+    setMessage('已取消本次操作，已有页面和下载已保留。')
+    requestAnimationFrame(() => {
+      const trigger = input.current?.previousElementSibling
+      if (trigger instanceof HTMLButtonElement) trigger.focus({ preventScroll: true })
+    })
+  }
+  const loadSource = async (file: File, current: PdfOperation, pdfFile?: File): Promise<Source> => {
+    checkOperation(current)
     if (!pdfFile) {
       if (/\.pdf$/i.test(file.name)) pdfFile = file
       else {
-        const output = await imagesToPdf([file], setMessage)
+        const output = await imagesToPdf([file], (label) => {
+          if (operation.current === current) setMessage(label)
+        })
+        checkOperation(current)
         pdfFile = new File([output.blob], outputName(file.name, 'pdf'), { type: 'application/pdf' })
       }
     }
-    const document = await loadOrganizablePdf(new Uint8Array(await pdfFile.arrayBuffer()))
-    if (!mounted.current) throw new Error('工具已关闭。')
+    const bytes = new Uint8Array(await pdfFile.arrayBuffer())
+    checkOperation(current)
+    const document = await loadOrganizablePdf(bytes, current.controller.signal)
+    checkOperation(current)
     const task = await openPdf(pdfFile)
-    if (!mounted.current) {
+    if (!mounted.current || operation.current !== current || current.controller.signal.aborted) {
       await task.destroy().catch(() => {})
-      throw new Error('工具已关闭。')
+      checkOperation(current)
     }
     tasks.current.add(task)
+    current.pendingTasks.add(task)
     try {
       const preview = await task.promise
-      if (!mounted.current) throw new Error('工具已关闭。')
+      checkOperation(current)
       return { id: crypto.randomUUID(), file, pdfFile, document, preview, task }
     } catch (error) {
       tasks.current.delete(task)
+      current.pendingTasks.delete(task)
       await task.destroy().catch(() => {})
       throw error
     }
@@ -239,58 +304,68 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
       toast.error(error instanceof Error ? error.message : '文件无法添加')
       return
     }
-    running.current = true
-    setBusy(true)
+    const current = beginOperation('正在读取 PDF')
+    if (!current) return
     const added: Source[] = [],
       locked: File[] = []
     try {
       for (const file of files) {
-        if (!mounted.current) break
+        checkOperation(current)
         setMessage(`正在读取 ${file.name}`)
         let source: Source | undefined
         try {
-          source = await loadSource(file)
+          source = await loadSource(file, current)
+          checkOperation(current)
           checkPages(source.document.getPageCount(), added)
           added.push(source)
         } catch (error) {
           if (source) {
+            current.pendingTasks.delete(source.task)
             tasks.current.delete(source.task)
             await source.task.destroy().catch(() => {})
           }
-          if (mounted.current) {
-            if (error instanceof EncryptedPdfError) locked.push(file)
-            else toast.error(`${file.name}：${error instanceof Error ? error.message : '读取失败'}`)
-          }
+          checkOperation(current)
+          if (error instanceof EncryptedPdfError) locked.push(file)
+          else
+            toast.error(
+              `${file.name}：${error instanceof Error ? error.message : '读取失败，请重新选择有效 PDF。'}`,
+            )
         }
       }
-      if (mounted.current) {
-        if (added.length) appendSources(added)
-        if (locked.length) setLockedFiles((previous) => [...previous, ...locked])
+      checkOperation(current)
+      if (added.length) {
+        appendSources(added)
+        for (const source of added) current.pendingTasks.delete(source.task)
       }
+      if (locked.length) setLockedFiles((previous) => [...previous, ...locked])
+    } catch (error) {
+      if (operation.current === current && !current.controller.signal.aborted && mounted.current)
+        toast.error(error instanceof Error ? error.message : '读取失败，请重新选择文件。')
     } finally {
-      running.current = false
-      if (mounted.current) {
-        setBusy(false)
-        setMessage('')
-      }
+      finishOperation(current)
     }
   }
   const unlock = async () => {
     const file = lockedFiles[0]
     if (running.current || !file) return
-    running.current = true
-    setBusy(true)
-    setMessage('正在本地解密 PDF')
+    const current = beginOperation('正在本地解密 PDF')
+    if (!current) return
     const secret = password
     setPassword('')
     setUnlockError('')
     let source: Source | undefined
     try {
-      const blob = await processPdfLocal(file, 'decrypt', secret)
-      source = await loadSource(file, new File([blob], file.name, { type: 'application/pdf' }))
+      const blob = await processPdfLocal(file, 'decrypt', secret, current.controller.signal)
+      checkOperation(current)
+      source = await loadSource(
+        file,
+        current,
+        new File([blob], file.name, { type: 'application/pdf' }),
+      )
+      checkOperation(current)
       checkPages(source.document.getPageCount())
-      if (!mounted.current) return
       appendSources([source])
+      current.pendingTasks.delete(source.task)
       setLockedFiles((previous) => previous.slice(1))
       if (unlockResult) {
         URL.revokeObjectURL(unlockResult.url)
@@ -301,38 +376,39 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
       setUnlockResult({ blob, name: outputName(file.name, '已解密.pdf'), url })
     } catch (error) {
       if (source) {
+        current.pendingTasks.delete(source.task)
         tasks.current.delete(source.task)
         await source.task.destroy().catch(() => {})
       }
-      if (mounted.current)
+      if (operation.current === current && !current.controller.signal.aborted && mounted.current)
         setUnlockError(error instanceof Error ? error.message : '解密失败，原文件保留。')
     } finally {
-      running.current = false
-      if (mounted.current) {
-        setBusy(false)
-        setMessage('')
-      }
+      finishOperation(current)
     }
   }
   const addBlank = async () => {
     if (running.current || pages.length >= 100) return
-    running.current = true
-    setBusy(true)
+    const current = beginOperation('正在添加 A4 空白页')
+    if (!current) return
     try {
       let source = sources.find((source) => source.blank)
       if (!source) {
         const { PDFDocument } = await import('pdf-lib')
+        checkOperation(current)
         const document = await PDFDocument.create()
+        checkOperation(current)
         document.addPage([595.28, 841.89])
-        const file = new File(
-          [(await document.save()) as Uint8Array<ArrayBuffer>],
-          'A4 空白页.pdf',
-          { type: 'application/pdf' },
-        )
-        source = { ...(await loadSource(file)), blank: true }
-        if (!mounted.current) return
+        const bytes = await document.save()
+        checkOperation(current)
+        const file = new File([bytes as Uint8Array<ArrayBuffer>], 'A4 空白页.pdf', {
+          type: 'application/pdf',
+        })
+        source = { ...(await loadSource(file, current)), blank: true }
+        checkOperation(current)
         setSources((previous) => [...previous, source!])
+        current.pendingTasks.delete(source.task)
       }
+      checkOperation(current)
       invalidate()
       const entry = {
         id: crypto.randomUUID(),
@@ -343,10 +419,10 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
       }
       setPages((previous) => [...previous, entry])
     } catch (error) {
-      if (mounted.current) toast.error(error instanceof Error ? error.message : '无法添加空白页。')
+      if (operation.current === current && !current.controller.signal.aborted && mounted.current)
+        toast.error(error instanceof Error ? error.message : '无法添加空白页。')
     } finally {
-      running.current = false
-      if (mounted.current) setBusy(false)
+      finishOperation(current)
     }
   }
   useTransferReceiver('pdf', active && !busy, (request) => {
@@ -379,10 +455,9 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
   })
   const exportPdf = async (compress = false) => {
     if (running.current || !pages.some((page) => page.selected)) return
-    running.current = true
-    setBusy(true)
-    setMessage(compress ? '正在压缩 PDF' : '正在导出 PDF')
-    invalidate()
+    const current = beginOperation(compress ? '正在压缩 PDF' : '正在导出 PDF')
+    if (!current) return
+    const signal = current.controller.signal
     try {
       const selectedPages = pages.filter((page) => page.selected)
       const unchanged =
@@ -394,18 +469,23 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
           (page, index) =>
             page.sourceId === sources[0].id && page.index === index && page.rotation === 0,
         )
+      const options = await outputOptions()
+      checkOperation(current)
       let blob: Blob =
         compress && unchanged
           ? sources[0].pdfFile
           : await organizePdf(
               new Map(sources.map((source) => [source.id, source.document])),
               pages,
-              await outputOptions(),
+              options,
+              signal,
             )
+      checkOperation(current)
       let info: string | undefined
       if (compress) {
         const before = blob.size
-        const smaller = await processPdfLocal(blob, 'compress')
+        const smaller = await processPdfLocal(blob, 'compress', '', signal)
+        checkOperation(current)
         if (smaller.size < before) blob = smaller
         info =
           `${(before / 1024).toFixed(1)} KB → ${(blob.size / 1024).toFixed(1)} KB` +
@@ -413,33 +493,31 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
             ? ` · 减少 ${Math.round((1 - blob.size / before) * 100)}%`
             : ' · 未进一步减小，保留输入内容')
       }
-      if (!mounted.current) return
-      resultUrl.current = URL.createObjectURL(blob)
+      checkOperation(current)
+      const url = URL.createObjectURL(blob)
+      invalidate()
+      resultUrl.current = url
       setResult({
         blob,
         name: compress ? '压缩后的文档.pdf' : '整理后的文档.pdf',
-        url: resultUrl.current,
+        url,
         compressed: compress,
         info,
       })
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '导出失败，请减少页面后重试。')
+      if (operation.current === current && !signal.aborted && mounted.current)
+        toast.error(error instanceof Error ? error.message : '导出失败，请减少页面后重试。')
     } finally {
-      running.current = false
-      if (mounted.current) {
-        setBusy(false)
-        setMessage('')
-      }
+      finishOperation(current)
     }
   }
   const splitExport = async () => {
     if (running.current) return
     const selectedPages = pages.filter((page) => page.selected)
     if (!selectedPages.length) return
-    running.current = true
-    setBusy(true)
-    setMessage('正在拆分')
-    invalidate()
+    const current = beginOperation('正在拆分')
+    if (!current) return
+    const signal = current.controller.signal
     try {
       const split: SplitMode =
         splitMode === 'every'
@@ -448,62 +526,69 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
             ? { mode: 'ranges', ranges: splitRanges }
             : { mode: 'each' }
       const segments = splitSegments(split, selectedPages.length)
+      const options = await outputOptions()
+      checkOperation(current)
       const outputs = await organizePdfSegments(
         new Map(sources.map((source) => [source.id, source.document])),
         selectedPages,
         segments,
-        await outputOptions(),
+        options,
+        signal,
       )
+      checkOperation(current)
       // 每份输出用 pdf-lib 重新打开验证，失败仅提示、不阻止下载
       for (const output of outputs) {
         const verify = await verifyPdfBlob(output.blob)
+        checkOperation(current)
         if (!verify.ok) toast.error(`${output.name}：重新打开验证失败，请下载后核对。`)
       }
-      if (!mounted.current) return
       const packed =
         outputs.length === 1
           ? outputs[0]
           : await packOutputs(
               outputs.map((output) => ({ name: output.name, blob: output.blob })),
               '拆分结果.zip',
+              signal,
             )
+      checkOperation(current)
       const url = URL.createObjectURL(packed.blob)
+      invalidate()
       urls.current.add(url)
       setSplitOutput({ url, name: packed.name, parts: outputs.length, output: packed })
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '拆分失败，请检查页码段后重试。')
+      if (operation.current === current && !signal.aborted && mounted.current)
+        toast.error(error instanceof Error ? error.message : '拆分失败，请检查页码段后重试。')
     } finally {
-      running.current = false
-      if (mounted.current) {
-        setBusy(false)
-        setMessage('')
-      }
+      finishOperation(current)
     }
   }
   const previewOutput = async () => {
     if (!result || running.current) return
-    running.current = true
-    setBusy(true)
+    const current = beginOperation('正在加载导出预览')
+    if (!current) return
     let task: PDFDocumentLoadingTask | undefined
     try {
       task = await openPdf(new File([result.blob], result.name, { type: 'application/pdf' }))
-      tasks.current.add(task)
-      const document = await task.promise
-      if (!mounted.current) {
-        tasks.current.delete(task)
+      if (!mounted.current || operation.current !== current || current.controller.signal.aborted) {
         await task.destroy().catch(() => {})
-        return
+        checkOperation(current)
       }
+      tasks.current.add(task)
+      current.pendingTasks.add(task)
+      const document = await task.promise
+      checkOperation(current)
       setExportPreview({ task, document, name: result.name, position: 0 })
+      current.pendingTasks.delete(task)
     } catch {
       if (task) {
         tasks.current.delete(task)
+        current.pendingTasks.delete(task)
         void task.destroy().catch(() => {})
       }
-      if (mounted.current) toast.error('无法预览导出文件，仍可下载核对。')
+      if (operation.current === current && !current.controller.signal.aborted && mounted.current)
+        toast.error('无法预览导出文件，仍可下载核对。')
     } finally {
-      running.current = false
-      if (mounted.current) setBusy(false)
+      finishOperation(current)
     }
   }
   const selected = pages.filter((page) => page.selected).length
@@ -515,10 +600,13 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
     <main className="main-content pdf-tool">
       <p className="sr-only" role="status" aria-atomic="true">
         {busy
-          ? '正在处理 PDF，请稍候。'
-          : result || splitOutput || unlockResult
-            ? 'PDF 处理结果已生成，可以下载。'
-            : message || (pages.length ? `PDF 队列：共 ${pages.length} 页。` : '')}
+          ? message || '正在处理 PDF，请稍候。'
+          : message ||
+            (result || splitOutput || unlockResult
+              ? 'PDF 处理结果已生成，可以下载。'
+              : pages.length
+                ? `PDF 队列：共 ${pages.length} 页。`
+                : '')}
       </p>
       <ToolHead
         toolId="pdf"
@@ -642,7 +730,21 @@ export default function PdfTool({ active = true }: { active?: boolean }) {
                 添加 A4 空白页
               </Button>
             </div>
-            {message && <p className="mt-3 text-[12px] text-tb-mute">{message}</p>}
+            {(message || busy) && (
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <p className="text-[12px] text-tb-mute">{message || '正在处理 PDF，请稍候。'}</p>
+                {busy && (
+                  <Button variant="outline" size="sm" onClick={cancelOperation}>
+                    取消本次操作
+                  </Button>
+                )}
+                {busy && (
+                  <p className="w-full text-[12px] leading-[1.6] text-tb-mute">
+                    取消会丢弃本次结果并停止后续步骤；正在执行的本地读取或计算可能稍后结束。
+                  </p>
+                )}
+              </div>
+            )}
           </TbCard>
           {!!pages.length && (
             <TbCard aria-label="页面列表">

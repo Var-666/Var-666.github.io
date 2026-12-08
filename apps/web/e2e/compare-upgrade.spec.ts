@@ -30,6 +30,137 @@ async function choose(page: Page, label: string, value: string) {
   await page.getByRole('option', { name: value, exact: true }).click()
 }
 
+test('误选格式和损坏工作簿保留旧表与原 XLSX，成功替换后撤销旧下载', async ({ page }) => {
+  await upload(page)
+  await page.getByRole('button', { name: /^导出 XLSX/ }).click()
+  const link = page.locator('.compare-tool a[download]')
+  const original = await output(page)
+  const url = await link.getAttribute('href')
+  for (const [file, error] of [
+    [
+      { name: 'wrong.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') },
+      /wrong\.pdf：请选择 CSV 或 XLSX 文件/,
+    ],
+    [
+      {
+        name: 'broken.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: Buffer.from('not an XLSX archive'),
+      },
+      /broken\.xlsx：/,
+    ],
+  ] as const) {
+    await page.getByLabel('选择旧表（左）文件', { exact: true }).setInputFiles(file)
+    await expect(page.locator('.compare-error[role="alert"]')).toContainText(error)
+    await expect(page.locator('.compare-file-meta').filter({ hasText: 'old.csv' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '修改 1', exact: true })).toBeVisible()
+    await expect(link).toHaveAttribute('href', url!)
+    expect(await output(page)).toEqual(original)
+  }
+  await page.getByLabel('选择旧表（左）文件', { exact: true }).setInputFiles({
+    name: 'replacement.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(old.replace('001,甲,1,旧备注', '001,甲,5,旧备注')),
+  })
+  await expect(
+    page.locator('.compare-file-meta').filter({ hasText: 'replacement.csv' }),
+  ).toBeVisible()
+  await expect(link).toHaveCount(0)
+  await expect
+    .poll(() =>
+      page.evaluate(async (oldUrl) => {
+        try {
+          await fetch(oldUrl!)
+          return false
+        } catch {
+          return true
+        }
+      }, url),
+    )
+    .toBe(true)
+  await page.getByRole('button', { name: /^导出 XLSX/ }).click()
+  const workbook = XLSX.read(await output(page), { type: 'array' })
+  const changed = workbook.Sheets[workbook.SheetNames[2]]
+  expect(changed.C2.v).toBe('5')
+  expect(changed.D2.v).toBe('10')
+})
+
+test('编码重读失败不撤销对比下载，保留旧表与真实读取方式', async ({ page }) => {
+  await page.goto('/tools/#/compare')
+  await page.getByLabel('选择旧表（左）文件', { exact: true }).setInputFiles({
+    name: '中文.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('b1e0bac52cc3fbb3c60a3030312cd6d0cec40a', 'hex'),
+  })
+  await page.getByLabel('选择新表（右）文件', { exact: true }).setInputFiles({
+    name: 'new.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('编号,名称\n001,测试'),
+  })
+  await page.getByRole('button', { name: /^导出 XLSX/ }).click()
+  const link = page.locator('.compare-tool a[download]')
+  const original = await output(page)
+  const url = await link.getAttribute('href')
+  await choose(page, '旧表（左）读取编码', 'UTF-8')
+  await expect(page.locator('.compare-error[role="alert"]')).toContainText('无法按 UTF-8 读取')
+  await expect(page.getByRole('combobox', { name: '旧表（左）读取编码', exact: true })).toHaveText(
+    '自动识别',
+  )
+  await expect(page.locator('.compare-file-meta').filter({ hasText: '中文.csv' })).toBeVisible()
+  await expect(link).toHaveAttribute('href', url!)
+  expect(await output(page)).toEqual(original)
+  await choose(page, '旧表（左）读取编码', 'GBK / GB18030')
+  await expect(page.getByRole('combobox', { name: '旧表（左）读取编码', exact: true })).toHaveText(
+    'GBK / GB18030',
+  )
+  await expect(link).toHaveCount(0)
+  await page.getByRole('button', { name: /^导出 XLSX/ }).click()
+  const workbook = XLSX.read(await output(page), { type: 'array' })
+  const changed = workbook.Sheets[workbook.SheetNames[2]]
+  expect(changed.C2.v).toBe('中文')
+  expect(changed.D2.v).toBe('测试')
+})
+
+test('真实读取等待状态可见，完成后收回等待提示', async ({ page }) => {
+  await page.goto('/tools/#/compare')
+  await expect(page.getByRole('heading', { name: '表格对比', exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    const state = window as Window & {
+      compareReadPaused?: boolean
+      releaseCompareRead?: () => void
+    }
+    const original = Blob.prototype.arrayBuffer
+    const gate = new Promise<void>((resolve) => {
+      state.releaseCompareRead = resolve
+    })
+    Blob.prototype.arrayBuffer = async function () {
+      if (this instanceof File && this.name === 'slow.csv') {
+        Blob.prototype.arrayBuffer = original
+        state.compareReadPaused = true
+        await gate
+      }
+      return original.call(this)
+    }
+  })
+  await page.getByLabel('选择旧表（左）文件', { exact: true }).setInputFiles({
+    name: 'slow.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(old),
+  })
+  await page.waitForFunction(
+    () => (window as Window & { compareReadPaused?: boolean }).compareReadPaused,
+  )
+  const status = page.locator('.compare-tool > [role="status"]')
+  await expect(status).toContainText('正在读取或导出表格，请稍候。')
+  expect((await status.boundingBox())?.height).toBeGreaterThanOrEqual(18)
+  expect((await status.boundingBox())?.width).toBeGreaterThan(100)
+  await page.evaluate(() =>
+    (window as Window & { releaseCompareRead?: () => void }).releaseCompareRead?.(),
+  )
+  await expect(page.locator('.compare-file-meta').filter({ hasText: 'slow.csv' })).toBeVisible()
+  await expect(status).toHaveText('')
+})
+
 test('新增/删除显示整行，统计按钮切换类型，筛选不影响 XLSX 中全部差异和真实填充色', async ({
   page,
 }) => {
@@ -121,6 +252,76 @@ test('对比结果跨工具保留，规则变化回收旧下载；读取失败�
   await expect(page.getByText(/CSV 单个最多 2 MB/)).toBeVisible()
   await expect(page.locator('.compare-file-meta').filter({ hasText: 'old.csv' })).toBeVisible()
   await expect(page.getByRole('button', { name: '新增 1', exact: true })).toBeVisible()
+})
+
+test('导出 XLSX 的真实异步阶段锁定全部规则，完成后可改规则并回收旧下载', async ({ page }) => {
+  await upload(page)
+  await page.getByRole('switch', { name: '使用组合主键', exact: true }).click()
+  await page.getByRole('checkbox', { name: '主键字段 名称', exact: true }).check()
+  await page.getByText('比较范围与空格规则', { exact: true }).click()
+  const primary = page.getByRole('combobox', { name: '主键列', exact: true })
+  const composite = page.getByRole('switch', { name: '使用组合主键', exact: true })
+  const extraKey = page.getByRole('checkbox', { name: '主键字段 名称', exact: true })
+  const spaces = page.getByRole('switch', { name: '空格规范化', exact: true })
+  const quantity = page.getByRole('checkbox', { name: '数量', exact: true })
+  for (const control of [primary, composite, extraKey, spaces, quantity])
+    await expect(control).toBeEnabled()
+
+  // 暂停高亮处理真正读取 XLSX Blob 的步骤，不依赖导出速度或生产测试开关。
+  await page.evaluate(() => {
+    const state = window as Window & {
+      compareExportPaused?: boolean
+      releaseCompareExport?: () => void
+    }
+    const original = Blob.prototype.arrayBuffer
+    const gate = new Promise<void>((resolve) => {
+      state.releaseCompareExport = resolve
+    })
+    Blob.prototype.arrayBuffer = async function () {
+      if (this.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
+        Blob.prototype.arrayBuffer = original
+        state.compareExportPaused = true
+        await gate
+      }
+      return original.call(this)
+    }
+  })
+  await page.getByRole('button', { name: /^导出 XLSX/ }).click()
+  await page.waitForFunction(
+    () => (window as Window & { compareExportPaused?: boolean }).compareExportPaused,
+  )
+  for (const control of [primary, composite, extraKey, spaces, quantity])
+    await expect(control).toBeDisabled()
+  const status = page.locator('.compare-tool > [role="status"]')
+  await expect(status).toContainText('正在读取或导出表格，请稍候。')
+  expect((await status.boundingBox())?.height).toBeGreaterThanOrEqual(18)
+  expect((await status.boundingBox())?.width).toBeGreaterThan(100)
+  await expect(page.locator('.compare-tool a[download]')).toHaveCount(0)
+  await page.evaluate(() =>
+    (window as Window & { releaseCompareExport?: () => void }).releaseCompareExport?.(),
+  )
+
+  const book = XLSX.read(await output(page), { type: 'array' })
+  expect(book.Sheets[book.SheetNames[2]].C2.v).toBe('1')
+  expect(book.Sheets[book.SheetNames[2]].D2.v).toBe('10')
+  for (const control of [primary, composite, extraKey, spaces, quantity])
+    await expect(control).toBeEnabled()
+  const link = page.locator('.compare-tool a[download]')
+  const oldUrl = await link.getAttribute('href')
+  await quantity.uncheck()
+  await expect(link).toHaveCount(0)
+  await expect
+    .poll(() =>
+      page.evaluate(async (url) => {
+        try {
+          await fetch(url!)
+          return false
+        } catch {
+          return true
+        }
+      }, oldUrl),
+    )
+    .toBe(true)
 })
 
 for (const theme of ['light', 'dark'] as const)

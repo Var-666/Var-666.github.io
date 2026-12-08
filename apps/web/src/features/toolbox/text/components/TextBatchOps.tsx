@@ -49,7 +49,7 @@ import {
 import type { Options } from '@/features/toolbox/text/text'
 import { packOutputs } from '@/features/toolbox/files/file-media'
 
-type UiBatchItem = BatchTextItem & { url?: string; blob?: Blob }
+type UiBatchItem = BatchTextItem & { file: File; url?: string; blob?: Blob }
 const batchPreviewLimit = 600
 
 const previewLimit = 2000
@@ -83,10 +83,11 @@ export function TextBatchOps({
   const [batchZip, setBatchZip] = useState<{ url: string; name: string } | null>(null)
   useUnsavedWork(batchItems.length > 0)
   const batchInput = useRef<HTMLInputElement>(null)
-  const batchFiles = useRef<File[]>([])
   const batchUrls = useRef(new Set<string>())
+  const batchZipVersion = useRef(0)
   useEffect(
     () => () => {
+      batchZipVersion.current += 1
       for (const url of batchUrls.current) URL.revokeObjectURL(url)
       batchUrls.current.clear()
     },
@@ -126,22 +127,24 @@ export function TextBatchOps({
   }
 
   const addBatchFiles = (incoming: File[]) => {
+    if (!incoming.length) return
     try {
       validateBatchTextFiles(batchItems.length, incoming)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '文件无法添加')
       return
     }
+    batchZipVersion.current += 1
     setBatchItems((previous) => [
       ...previous,
       ...incoming.map((file) => ({
         id: crypto.randomUUID(),
         name: file.name,
+        file,
         status: 'waiting' as const,
         originalBytes: file.size,
       })),
     ])
-    batchFiles.current.push(...incoming)
   }
   useTransferReceiver('text-batch', active && !batchRunning, (request) => {
     setOpen(true)
@@ -432,6 +435,7 @@ export function TextBatchOps({
               value={batchEncoding}
               disabled={batchRunning}
               onChange={(value) => {
+                batchZipVersion.current += 1
                 setBatchEncoding(value)
                 for (const url of batchUrls.current) URL.revokeObjectURL(url)
                 batchUrls.current.clear()
@@ -440,6 +444,7 @@ export function TextBatchOps({
                   previous.map((item) => ({
                     id: item.id,
                     name: item.name,
+                    file: item.file,
                     originalBytes: item.originalBytes,
                     status: 'waiting',
                   })),
@@ -476,6 +481,7 @@ export function TextBatchOps({
                 size="sm"
                 disabled={batchRunning || !batchItems.some((item) => item.status === 'waiting')}
                 onClick={async () => {
+                  batchZipVersion.current += 1
                   setBatchRunning(true)
                   setBatchZip((previous) => {
                     if (previous) {
@@ -485,17 +491,15 @@ export function TextBatchOps({
                     return null
                   })
                   try {
-                    const waiting = batchItems
-                      .map((item, index) => ({ item, index }))
-                      .filter(({ item }) => item.status === 'waiting')
-                    const files = waiting.map(({ index }) => batchFiles.current[index])
+                    const waiting = batchItems.filter((item) => item.status === 'waiting')
+                    const files = waiting.map((item) => item.file)
                     const summary = await processBatchTextFiles(
                       files,
                       processOptions,
                       {
                         onStart: (runnerId) => {
                           const position = Number(runnerId.split('-')[1])
-                          const id = waiting[position].item.id
+                          const id = waiting[position].id
                           setBatchItems((previous) =>
                             previous.map((item) =>
                               item.id === id ? { ...item, status: 'working' } : item,
@@ -504,7 +508,7 @@ export function TextBatchOps({
                         },
                         onDone: (runnerId, result, _originalBytes, encoding) => {
                           const position = Number(runnerId.split('-')[1])
-                          const id = waiting[position].item.id
+                          const id = waiting[position].id
                           const blob = new Blob([result.text], {
                             type: 'text/plain;charset=utf-8',
                           })
@@ -532,7 +536,7 @@ export function TextBatchOps({
                         },
                         onError: (runnerId, message) => {
                           const position = Number(runnerId.split('-')[1])
-                          const id = waiting[position].item.id
+                          const id = waiting[position].id
                           setBatchItems((previous) =>
                             previous.map((item) =>
                               item.id === id ? { ...item, status: 'error', message } : item,
@@ -585,6 +589,7 @@ export function TextBatchOps({
                     size="sm"
                     disabled={batchRunning}
                     onClick={async () => {
+                      const version = ++batchZipVersion.current
                       const done = batchItems.filter((item) => item.status === 'done' && item.blob)
                       try {
                         const output = await packOutputs(
@@ -594,11 +599,13 @@ export function TextBatchOps({
                           })),
                           '批量整理结果.zip',
                         )
+                        if (version !== batchZipVersion.current) return
                         const url = URL.createObjectURL(output.blob)
                         batchUrls.current.add(url)
                         setBatchZip({ url, name: output.name })
                       } catch {
-                        toast.error('打包失败，请逐个下载文件。')
+                        if (version === batchZipVersion.current)
+                          toast.error('打包失败，请逐个下载文件。')
                       }
                     }}
                   >
@@ -612,15 +619,11 @@ export function TextBatchOps({
                   size="sm"
                   disabled={batchRunning}
                   onClick={() => {
+                    batchZipVersion.current += 1
                     setBatchItems([])
-                    batchFiles.current = []
-                    setBatchZip((previous) => {
-                      if (previous) {
-                        URL.revokeObjectURL(previous.url)
-                        batchUrls.current.delete(previous.url)
-                      }
-                      return null
-                    })
+                    for (const url of batchUrls.current) URL.revokeObjectURL(url)
+                    batchUrls.current.clear()
+                    setBatchZip(null)
                   }}
                 >
                   <Trash2 size={14} />
@@ -688,9 +691,21 @@ export function TextBatchOps({
                         aria-label={`移除 ${item.name}`}
                         disabled={batchRunning}
                         onClick={() => {
+                          batchZipVersion.current += 1
+                          if (item.url) {
+                            URL.revokeObjectURL(item.url)
+                            batchUrls.current.delete(item.url)
+                          }
                           setBatchItems((previous) =>
                             previous.filter((entry) => entry.id !== item.id),
                           )
+                          setBatchZip((previous) => {
+                            if (previous) {
+                              URL.revokeObjectURL(previous.url)
+                              batchUrls.current.delete(previous.url)
+                            }
+                            return null
+                          })
                         }}
                       >
                         <X size={14} />

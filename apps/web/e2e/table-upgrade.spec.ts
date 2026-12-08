@@ -66,6 +66,104 @@ async function upload(page: Page, files: ReturnType<typeof csv>[]) {
   await page.getByLabel('添加表格文件', { exact: true }).setInputFiles(files)
 }
 
+test('无效格式和损坏工作簿保留旧下载与字节，部分成功导入后才使其失效', async ({ page }) => {
+  await page.goto('/tools/#/table')
+  await upload(page, [csv('a.csv', '编号,名称\n001,甲'), csv('b.csv', '编号,名称\n002,乙')])
+  await page.getByRole('button', { name: '导出 CSV', exact: true }).click()
+  const link = page.locator('.table-tool a[download]')
+  const original = await bytes(page)
+  const url = await link.getAttribute('href')
+  expect(parse(original)).toEqual([
+    ['编号', '名称'],
+    ['001', '甲'],
+    ['002', '乙'],
+  ])
+
+  for (const [file, error] of [
+    [
+      { name: 'wrong.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') },
+      /请选择 .csv,.xlsx 文件/,
+    ],
+    [
+      {
+        name: 'broken.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: Buffer.from('not an XLSX archive'),
+      },
+      /broken\.xlsx：无法读取 Excel 文件/,
+    ],
+  ] as const) {
+    await page.getByLabel('添加表格文件', { exact: true }).setInputFiles(file)
+    await expect(page.getByText(error)).toBeVisible()
+    await expect(page.locator('.table-file-row')).toHaveCount(2)
+    await expect(page.locator('.table-preview')).toContainText('001')
+    await expect(page.locator('.table-preview')).toContainText('002')
+    await expect(link).toHaveAttribute('href', url!)
+    expect(await bytes(page)).toEqual(original)
+  }
+
+  await upload(page, [
+    {
+      name: 'broken-again.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from('not an XLSX archive'),
+    },
+    csv('c.csv', '编号,名称\n003,丙'),
+  ])
+  await expect(page.locator('.table-file-row')).toHaveCount(3)
+  await expect(
+    page.locator('.table-file-row').filter({ hasText: 'broken-again.xlsx' }),
+  ).toHaveCount(0)
+  await expect(link).toHaveCount(0)
+  await expect
+    .poll(() =>
+      page.evaluate(async (oldUrl) => {
+        try {
+          await fetch(oldUrl!)
+          return false
+        } catch {
+          return true
+        }
+      }, url),
+    )
+    .toBe(true)
+  await page.getByRole('button', { name: '导出 CSV', exact: true }).click()
+  expect(parse(await bytes(page))).toEqual([
+    ['编号', '名称'],
+    ['001', '甲'],
+    ['002', '乙'],
+    ['003', '丙'],
+  ])
+})
+
+test('表格编码重读失败保留原表、读取方式和可用下载，重读成功后失效', async ({ page }) => {
+  await page.goto('/tools/#/table')
+  await upload(page, [
+    {
+      name: '中文.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('b1e0bac52cc3fbb3c60a3030312cd6d0cec40a', 'hex'),
+    },
+  ])
+  await page.getByRole('button', { name: '导出 CSV', exact: true }).click()
+  const link = page.locator('.table-tool a[download]')
+  const original = await bytes(page)
+  const url = await link.getAttribute('href')
+  await choose(page, '读取编码', 'UTF-8')
+  await expect(page.getByText(/无法按 UTF-8 读取/)).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '读取编码', exact: true })).toHaveText('自动识别')
+  await expect(page.locator('.table-preview')).toContainText('中文')
+  await expect(link).toHaveAttribute('href', url!)
+  expect(await bytes(page)).toEqual(original)
+  await choose(page, '读取编码', 'GBK / GB18030')
+  await expect(page.getByRole('combobox', { name: '读取编码', exact: true })).toHaveText(
+    'GBK / GB18030',
+  )
+  await expect(link).toHaveCount(0)
+  await page.getByRole('button', { name: '导出 CSV', exact: true }).click()
+  expect(await bytes(page)).toEqual(original)
+})
+
 test('全局接收 XLSX+CSV：按列名补空合并，工作表切换使旧结果失效', async ({ page }) => {
   await page.goto('/tools/')
   await page
@@ -202,6 +300,35 @@ test('列删除/改名/重排后按正确字段拆分，导出 CSV 与预览一�
     '拆分列已被删除',
   )
   await expect(page.locator('.table-tool a[download]')).toHaveCount(0)
+})
+
+test('none 和编码前缀均为合法列名，拆分与不拆分可往返且 ZIP 内容正确', async ({ page }) => {
+  await page.goto('/tools/#/table')
+  const rows = [
+    ['none', 'column:none', '编号'],
+    ['研发', '一组', '001'],
+    ['销售', '二组', '002'],
+  ]
+  await upload(page, [csv('literal.csv', rows.map((row) => row.join(',')).join('\n'))])
+  await choose(page, '按列拆分', 'none')
+  await expect(page.getByRole('combobox', { name: '按列拆分', exact: true })).toHaveText('none')
+  await page.getByRole('button', { name: '导出 CSV（ZIP）', exact: true }).click()
+  const byNone = unzipSync(await bytes(page))
+  expect(Object.keys(byNone)).toEqual(['研发.csv', '销售.csv'])
+  expect(parse(byNone['研发.csv'])).toEqual([rows[0], rows[1]])
+  expect(parse(byNone['销售.csv'])).toEqual([rows[0], rows[2]])
+
+  await choose(page, '按列拆分', '不拆分')
+  await expect(page.locator('.table-tool a[download]')).toHaveCount(0)
+  await page.getByRole('button', { name: '导出 CSV', exact: true }).click()
+  expect(parse(await bytes(page))).toEqual(rows)
+
+  await choose(page, '按列拆分', 'column:none')
+  await page.getByRole('button', { name: '导出 CSV（ZIP）', exact: true }).click()
+  const byPrefix = unzipSync(await bytes(page))
+  expect(Object.keys(byPrefix)).toEqual(['一组.csv', '二组.csv'])
+  expect(parse(byPrefix['一组.csv'])).toEqual([rows[0], rows[1]])
+  expect(parse(byPrefix['二组.csv'])).toEqual([rows[0], rows[2]])
 })
 
 test('清理后重名和空值/字面占位符的分组导出均保留全部数据', async ({ page }) => {

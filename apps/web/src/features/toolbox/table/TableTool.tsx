@@ -113,7 +113,6 @@ export default function TableTool({ active }: { active: boolean }) {
   ])
   const addFiles = async (files: File[]) => {
     if (!files.length || busy) return
-    setOutput(null)
     try {
       validateQueueFiles(
         tables.map((table) => table.file),
@@ -142,6 +141,7 @@ export default function TableTool({ active }: { active: boolean }) {
         }
       }
       if (loaded.length) {
+        setOutput(null)
         setTables((previous) => [...previous, ...loaded])
         const firstHeaders = tables[0]?.headers ?? loaded[0].headers
         setDroppedColumns((previous) => previous.filter((column) => firstHeaders.includes(column)))
@@ -264,8 +264,8 @@ export default function TableTool({ active }: { active: boolean }) {
       {label}
       <Select
         disabled={busy}
-        value={value || (withNone ? 'none' : undefined)}
-        onValueChange={onChange}
+        value={value ? `column:${value}` : withNone ? 'none' : undefined}
+        onValueChange={(next) => onChange(next === 'none' ? '' : next.slice('column:'.length))}
       >
         <SelectTrigger aria-label={label} className="font-normal">
           <SelectValue />
@@ -273,7 +273,7 @@ export default function TableTool({ active }: { active: boolean }) {
         <SelectContent>
           {withNone && <SelectItem value="none">{noneLabel}</SelectItem>}
           {headers.map((column) => (
-            <SelectItem key={column} value={column}>
+            <SelectItem key={column} value={`column:${column}`}>
               {column}
             </SelectItem>
           ))}
@@ -986,7 +986,7 @@ export default function TableTool({ active }: { active: boolean }) {
                     '按列拆分',
                     splitBy,
                     (value) => {
-                      setSplitBy(value === 'none' ? '' : value)
+                      setSplitBy(value)
                       setOutput(null)
                     },
                     true,

@@ -10,11 +10,23 @@ import { ChevronDown, CircleAlert } from 'lucide-react'
  * shadcn 组件的 className 上，不用这里的基础控件替换它们（e2e 依赖其 Radix 行为与角色）。
  */
 
-/** 清空等整块内容塌缩后，把所在卡片平滑带回视口顶部（高度骤变的滚动钳制会显得像整页跳动） */
+/** 清空后回到可继续操作的卡片；移除的按钮不留空焦点，滚动遵循系统动态效果偏好。 */
 export function revealCard(button: HTMLElement) {
   const card = button.closest('section')
+  const main = button.closest('main')
   requestAnimationFrame(() => {
-    card?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const target = card?.isConnected ? card : main?.querySelector('section')
+    if (!target) return
+    if (!button.isConnected) {
+      target.tabIndex = -1
+      target.focus({ preventScroll: true })
+    }
+    target.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+      block: 'start',
+    })
   })
 }
 

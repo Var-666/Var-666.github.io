@@ -142,6 +142,10 @@ export default function FileTool({ active = true }: { active?: boolean }) {
   }
   const chooseMode = (next: Mode) => {
     if (next !== mode && !running.current && !packing) {
+      if (rows.length || tablePaste) {
+        setIncomingTransfer({ id: crypto.randomUUID(), target: 'files', mode: next, files: [] })
+        return
+      }
       reset()
       setMode(next)
       window.history.replaceState(null, '', `#/files?mode=${next}`)
@@ -231,13 +235,15 @@ export default function FileTool({ active = true }: { active?: boolean }) {
       if (next.startsWith('excel-') && files.length > 1) throw new Error('一次转换一个工作簿。')
       reset()
       setMode(next)
+      window.history.replaceState(null, '', `#/files?mode=${next}`)
       setRows(files.map((file) => ({ id: crypto.randomUUID(), file, status: 'waiting' })))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '文件无法导入')
     }
   }
   useTransferReceiver('files', active && !busy && !packing && !incomingTransfer, (request) => {
-    if (request.mode && request.mode !== mode && rows.length) setIncomingTransfer(request)
+    if (request.mode && request.mode !== mode && (rows.length || tablePaste))
+      setIncomingTransfer(request)
     else applyTransfer(request)
   })
   useEffect(() => {
@@ -262,7 +268,7 @@ export default function FileTool({ active = true }: { active?: boolean }) {
         mode: next,
         files: [],
       }
-      if (rows.length) setIncomingTransfer(request)
+      if (rows.length || tablePaste) setIncomingTransfer(request)
       else applyTransfer(request)
     }
     changed()
@@ -270,7 +276,16 @@ export default function FileTool({ active = true }: { active?: boolean }) {
     return () => window.removeEventListener('hashchange', changed)
     // Re-check URL intent on route/readiness changes, not on unrelated queue previews.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, mode, rows.length, busy, packing, transfers?.pending?.id, incomingTransfer])
+  }, [
+    active,
+    mode,
+    rows.length,
+    tablePaste,
+    busy,
+    packing,
+    transfers?.pending?.id,
+    incomingTransfer,
+  ])
   useEffect(() => {
     if (!active || (mode !== 'image' && mode !== 'image-pdf' && mode !== 'image-compress')) return
     const pasted = (event: ClipboardEvent) => {
@@ -727,6 +742,7 @@ export default function FileTool({ active = true }: { active?: boolean }) {
       <div className="tool-body">
         <div className="tool-main">
           <Tabs
+            activationMode="manual"
             value={modes[mode].category}
             onValueChange={(value) => {
               const first = modeKeys.find((key) => modes[key].category === value)
@@ -744,6 +760,14 @@ export default function FileTool({ active = true }: { active?: boolean }) {
                     key={id}
                     value={id}
                     disabled={busy || packing}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' && event.key !== ' ') return
+                      // 避免原生点击在焦点移入弹窗后误触发“保留当前内容”。
+                      event.preventDefault()
+                      if (id === modes[mode].category) return
+                      const first = modeKeys.find((key) => modes[key].category === id)
+                      if (first) chooseMode(first)
+                    }}
                     className="gap-1.5 rounded-[10px] px-3.5 py-1.5 text-[14px] font-medium transition data-[state=active]:bg-tb-card data-[state=active]:text-tb-fg data-[state=active]:shadow-sm data-[state=inactive]:text-[#57575d] data-[state=inactive]:hover:text-tb-fg disabled:opacity-50 dark:data-[state=inactive]:text-tb-mute dark:data-[state=inactive]:hover:text-tb-fg"
                   >
                     <Icon size={15} />
