@@ -44,6 +44,7 @@ jobs:
             echo '```text'
             cat test-output.log
             echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ]; then
             echo "::error title=Test exit status::${status}"
             while IFS= read -r line; do
