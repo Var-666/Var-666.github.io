@@ -37,7 +37,7 @@ test('PDF assets include the installed decoders, JS fallbacks and notices byte f
     }
     assert.deepEqual(
       readFileSync(join(directory, 'tools/pdf-assets/pdf.worker.min.mjs')),
-      readFileSync(join(pdf, 'build/pdf.worker.min.mjs')),
+      readFileSync(join(pdf, 'legacy/build/pdf.worker.min.mjs')),
     )
     assert.deepEqual(
       readFileSync(join(directory, 'pdf-assets/qpdf.wasm')),

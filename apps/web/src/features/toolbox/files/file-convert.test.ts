@@ -43,7 +43,7 @@ async function jpxPdf() {
 
 test('openPdf decodes a real JPX image through the configured local WASM path without dropping pixels', async (t) => {
   // Supply the installed worker directly because Node cannot resolve the browser's /tools/ URL.
-  const worker = await import(require.resolve('pdfjs-dist/build/pdf.worker.mjs'))
+  const worker = await import(require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs'))
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'pdfjsWorker')
   Object.defineProperty(globalThis, 'pdfjsWorker', { value: worker, configurable: true })
   t.after(() => {
@@ -67,7 +67,7 @@ test('openPdf decodes a real JPX image through the configured local WASM path wi
     const pdf = await task.promise
     assert.equal(pdf.numPages, 1)
     const page = await pdf.getPage(1)
-    const { OPS, GlobalWorkerOptions } = await import('pdfjs-dist')
+    const { OPS, GlobalWorkerOptions } = await import('pdfjs-dist/legacy/build/pdf.mjs')
     assert.equal(GlobalWorkerOptions.workerSrc, '/tools/pdf-assets/pdf.worker.min.mjs')
     const operators = await page.getOperatorList()
     const index = operators.fnArray.indexOf(OPS.paintImageXObject)
@@ -98,7 +98,7 @@ test('openPdf decodes a real JPX image through the configured local WASM path wi
 })
 
 test('PDF text extraction still reads a locally generated ordinary PDF and preserves page order', async (t) => {
-  const worker = await import(require.resolve('pdfjs-dist/build/pdf.worker.mjs'))
+  const worker = await import(require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs'))
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'pdfjsWorker')
   Object.defineProperty(globalThis, 'pdfjsWorker', { value: worker, configurable: true })
   t.after(() => {

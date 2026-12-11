@@ -51,7 +51,8 @@ export async function convertImage(
 }
 
 export async function openPdf(file: File) {
-  const pdfjs = await import('pdfjs-dist')
+  // PDF.js's compatibility build also supports environments without Uint8Array.toHex.
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   pdfjs.GlobalWorkerOptions.workerSrc = '/tools/pdf-assets/pdf.worker.min.mjs'
   return pdfjs.getDocument({
     data: new Uint8Array(await file.arrayBuffer()),

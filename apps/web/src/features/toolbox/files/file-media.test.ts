@@ -172,8 +172,9 @@ test(
       },
     })
     try {
-      const pdfjs = await import('pdfjs-dist')
-      pdfjs.GlobalWorkerOptions.workerSrc = require.resolve('pdfjs-dist/build/pdf.worker.mjs')
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      pdfjs.GlobalWorkerOptions.workerSrc =
+        require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs')
       for (const size of ['a4', 'a3', 'letter'] as PdfSheetSize[]) {
         for (const orientation of ['portrait', 'landscape'] as const) {
           const portrait = orientation === 'portrait'

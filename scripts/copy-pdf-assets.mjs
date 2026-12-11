@@ -15,7 +15,8 @@ export function copyPdfAssets(publicDirectory = join(web, 'public')) {
     cpSync(join(pdf, directory), join(target, directory), { recursive: true })
   const workerTarget = join(publicDirectory, 'tools/pdf-assets')
   mkdirSync(workerTarget, { recursive: true })
-  cpSync(join(pdf, 'build/pdf.worker.min.mjs'), join(workerTarget, 'pdf.worker.min.mjs'))
+  // Match openPdf's compatibility build in the separate worker realm as well.
+  cpSync(join(pdf, 'legacy/build/pdf.worker.min.mjs'), join(workerTarget, 'pdf.worker.min.mjs'))
   cpSync(require.resolve('@neslinesli93/qpdf-wasm/dist/qpdf.wasm'), join(target, 'qpdf.wasm'))
 }
 
